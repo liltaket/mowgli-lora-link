@@ -133,6 +133,8 @@ python3 -m tools.lora_usb.rf_budget
 - [MowgliNext integration contract](docs/MOWGLI_INTEGRATION.md)
 - [Security and EU868 design boundary](docs/SECURITY_AND_EU868.md)
 - [RF power and duty-cycle assessment](docs/RF_COMPLIANCE_ASSESSMENT.md)
+- [Antenna placement and range](docs/ANTENNA_AND_RANGE.md)
+- [Hardware-in-the-loop runbook (band P)](docs/HIL_RUNBOOK.md)
 - [Roadmap and integration boundary](docs/ROADMAP.md)
 
 ## Repository status and license

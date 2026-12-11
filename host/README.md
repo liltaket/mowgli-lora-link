@@ -84,6 +84,72 @@ mowgli-lora-service-bench \
 The command refuses durations above 30 seconds and rates above 1 Hz. Its input
 is synthetic and must never be described as real GNSS corrections.
 
+## Base RTCM filter
+
+The base can thin the RTCM stream before it is fragmented, so the stream fits
+the band-P channel with headroom (the live receiver output needs about 88 %
+airtime at SF5/BW250; the `msm4` content about 36 %). It is configured under
+`rtcm.filter` and is off (`preset: none`) when the key is absent. The example
+config enables it:
+
+```yaml
+rtcm:
+  filter:
+    preset: msm4            # or none
+    msm7_fallback: true
+    msm7_fallback_after_s: 5
+    types:                  # optional per-type overrides
+      1005: {min_interval_s: 5}
+      1019: {action: forward, min_interval_s: 60}
+```
+
+Preset `msm4` forwards MSM4 1074/1084/1094/1124 every epoch; 1005, 1006, 1033
+and 1230 at most every 10 s; and drops the ephemerides (1019, 1020, 1042,
+1044, 1045, 1046), SBAS/QZSS/NavIC MSMs and every other type. Rate limits use
+the source receive time of each frame, and forwarded frames are never
+modified. With `msm7_fallback`, a constellation that has had no MSM4 for
+`msm7_fallback_after_s` seconds (counted from its first frame at start-up) has
+its MSM7 forwarded instead, and the filter switches back as soon as its MSM4
+returns. While any fallback is active `/healthz` carries a
+`rtcm_filter_msm7_fallback` warning (the status stays `ok`) and
+`rtcm_filter_fallback_active` is non-zero, because occupancy rises to about
+60 % with four constellations (and host transaction utilisation to roughly
+75 %, above the 70 % flag in `rf_budget`; modelled, not measured).
+
+`/healthz` also reports the `rtcm_filter` state. Prometheus names:
+`rtcm_filter_forwarded_type_<N>`, `rtcm_filter_dropped_type_<N>`,
+`rtcm_filter_dropped_{unwanted,interval,standby}`,
+`rtcm_filter_forwarded_bytes_per_second`, `rtcm_filter_fallback_switches`.
+`rtcm_frames_ingested` and `rtcm_type_<N>` still count every source frame.
+
+The base also detects the end of each epoch's MSM burst from the header's
+multiple-message bit (`rtcm_epoch_bursts`, `rtcm_epoch_burst_last_duration_ms`,
+`rtcm_epoch_burst_max_duration_ms`). `host/mowgli_lora/rtcm.py` has the header
+parser (`parse_msm_header`, RTCM 10403.x layout) and `EpochTracker`; nothing
+transmits on that signal yet. To see what a real capture costs after
+filtering, use `python3 -m tools.lora_usb.rf_budget --rtcm-recording FILE
+--filter msm4`.
+
+## Soak test (two modems on one host)
+
+`mowgli-lora-soak` replays an MLR1 capture in a loop through the real base and
+robot services and writes a JSON report with delivery ratio, loss bursts,
+per-type completeness per epoch, end-to-end latency, correction age at the
+robot output, queue drops and modem errors:
+
+```bash
+mowgli-lora-soak --base-port <BASE_PORT> --robot-port <ROBOT_PORT> \
+  --recording capture.mlr --filter msm4 --duration-s 3600 \
+  --report reports/soak-1h.json
+```
+
+It reads each modem's `profile_id` first. The legacy 868.3 MHz profile 1 keeps
+the 30 s / 1 Hz limits; they are lifted only for band-P profiles 2 and 3, and
+unknown profiles are refused. `--synthetic` uses transport-valid fixtures, not
+real corrections. The report is rewritten every `--checkpoint-s` seconds; only
+a finished run can pass. The step-by-step procedure is in
+[`docs/HIL_RUNBOOK.md`](../docs/HIL_RUNBOOK.md).
+
 `mowgli-lora-rtcm-record` reads raw RTCM3 from stdin and stores only validated
 frames with their arrival timestamps in the `MLR1` format. `mowgli-lora-rtcm-replay`
 preserves timings by default; use `--speed 10` for acceleration and

@@ -105,13 +105,44 @@ Swedish 863–870 MHz non-specific SRD bands. It is arithmetic, not a
 measurement or a compliance test:
 
 ```sh
-python3 -m tools.lora_usb.rf_budget                      # live-RTCM model, all plans
+python3 -m tools.lora_usb.rf_budget                      # live-RTCM model, band-P profile 2 (default plan)
+python3 -m tools.lora_usb.rf_budget --all-plans          # every plan, including the legacy ones
 python3 -m tools.lora_usb.rf_budget --list-scenarios
-python3 -m tools.lora_usb.rf_budget --scenario msm4-4c --plan p-bw250
+python3 -m tools.lora_usb.rf_budget --scenario msm4-4c --plan p-sf6-bw250   # profile 3
 python3 -m tools.lora_usb.rf_budget --rtcm-recording base.mlr --antenna-gain-dbi 3
+python3 -m tools.lora_usb.rf_budget --rtcm-recording base.mlr --filter msm4  # after the base filter
 python3 -m tools.lora_usb.rf_budget --polite-access --scenario msm4-4c   # LBT+AFA plan B
 python3 -m tools.lora_usb.rf_budget --range --base-height-m 3            # link budget
 ```
+
+Each transmitter's report shows airtime and host transaction utilisation
+(airtime plus about 13 ms of USB/host time per packet, from the measured
+72.7 ms transaction p95 at 59.7 ms airtime) and flags anything above 70 %.
+`--host-overhead-ms` changes the overhead. With `--range`, `--rx-gain-dbi` and
+`--margin-db` model the receive side and the fade margin; transmit antenna gain
+is already inside the e.r.p. limit. See
+[`docs/ANTENNA_AND_RANGE.md`](../../docs/ANTENNA_AND_RANGE.md).
+
+## Range and link probe
+
+`range_probe` sends sequenced probe packets (default 200 bytes, the size of a
+full RTCM fragment) and logs per-packet time, sequence, RSSI, SNR and size on
+the receiving side, with rolling PER, RSSI/SNR percentiles, the noise floor
+(RSSI minus SNR) and the longest loss burst. It transmits only when the modem
+reports band-P profile 2 or 3 and always needs an explicit `--duration-s`;
+profile 1 needs `--allow-legacy-profile` and is limited to 60 s.
+
+```sh
+python3 -m tools.lora_usb.range_probe tx --port <BASE_PORT> --duration-s 600 --rate-hz 2
+python3 -m tools.lora_usb.range_probe rx --port <ROBOT_PORT> --duration-s 700 \
+  --nmea tcp:127.0.0.1:<NMEA_PORT> --reference <BASE_LAT>,<BASE_LON> \
+  --csv reports/walk.csv --report reports/walk.json
+python3 -m tools.lora_usb.range_probe both --tx-port <A> --rx-port <B> --duration-s 300
+```
+
+`--nmea` accepts `tcp:HOST:PORT` or `DEVICE[@BAUD]` and attaches the latest GGA
+or RMC fix to every packet; with `--reference` the report also bins PER and
+RSSI by distance. Procedure: [`docs/HIL_RUNBOOK.md`](../../docs/HIL_RUNBOOK.md).
 
 `duty_cycle.AirtimeBudget` is the reference sliding-hour airtime limiter
 intended for a later firmware port. The assessment and its sources are in
