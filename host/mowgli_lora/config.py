@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .rtcm_filter import ACTIONS, PRESETS, FilterConfig, TypeOverride
+
 
 @dataclass(frozen=True)
 class ModemConfig:
@@ -26,6 +28,7 @@ class ServiceConfig:
     rtcm_output: dict[str, Any] = field(default_factory=dict)
     #: Modem radio profile ids this host may transmit on (INFO ``profile_id``).
     radio_allowed_profiles: tuple[int, ...] = (2, 3)
+    rtcm_filter: FilterConfig = field(default_factory=FilterConfig)
 
 
 def _mapping(value: object, name: str) -> dict[str, Any]:
@@ -98,6 +101,64 @@ def _rtcm_config(
     return {}, output
 
 
+def _nonneg_float(value: object, name: str, maximum: float = 86400.0) -> float:
+    if isinstance(value, bool):
+        raise TypeError(f"{name} must be a number")
+    try:
+        result = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a number") from exc
+    if not math.isfinite(result) or not 0 <= result <= maximum:
+        raise ValueError(f"{name} must be in range 0..{maximum:g}")
+    return result
+
+
+def _filter_config(rtcm: dict[str, Any]) -> FilterConfig:
+    """Validate ``rtcm.filter``; absent means no filtering (legacy behaviour)."""
+    raw = rtcm.get("filter")
+    if raw is None:
+        return FilterConfig()
+    data = _mapping(raw, "rtcm.filter")
+    unknown = set(data) - {"preset", "msm7_fallback", "msm7_fallback_after_s", "types"}
+    if unknown:
+        raise ValueError(f"unknown rtcm.filter keys: {sorted(map(str, unknown))}")
+    preset = data.get("preset", "none")
+    if preset not in PRESETS:
+        raise ValueError(f"rtcm.filter.preset must be one of {', '.join(PRESETS)}")
+    fallback = data.get("msm7_fallback", True)
+    if not isinstance(fallback, bool):
+        raise TypeError("rtcm.filter.msm7_fallback must be true or false")
+    after = _nonneg_float(
+        data.get("msm7_fallback_after_s", 5.0), "rtcm.filter.msm7_fallback_after_s"
+    )
+    if fallback and preset != "none" and after <= 0:
+        raise ValueError("rtcm.filter.msm7_fallback_after_s must be positive")
+    types: dict[int, TypeOverride] = {}
+    for key, value in _mapping(data.get("types") or {}, "rtcm.filter.types").items():
+        try:
+            message_type = int(key)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"rtcm.filter.types key {key!r} is not a type") from exc
+        if not 1 <= message_type <= 4095:
+            raise ValueError("rtcm.filter.types keys must be in range 1..4095")
+        entry = _mapping(value, f"rtcm.filter.types.{key}")
+        extra = set(entry) - {"action", "min_interval_s"}
+        if extra:
+            raise ValueError(f"unknown rtcm.filter.types.{key} keys: {sorted(extra)}")
+        action = entry.get("action")
+        if action is not None and action not in ACTIONS:
+            raise ValueError(
+                f"rtcm.filter.types.{key}.action must be one of {', '.join(ACTIONS)}"
+            )
+        interval = entry.get("min_interval_s")
+        if interval is not None:
+            interval = _nonneg_float(
+                interval, f"rtcm.filter.types.{key}.min_interval_s"
+            )
+        types[message_type] = TypeOverride(action, interval)
+    return FilterConfig(preset, fallback, after, types)
+
+
 def load(path: str | Path) -> ServiceConfig:
     try:
         import yaml
@@ -147,4 +208,5 @@ def load(path: str | Path) -> ServiceConfig:
         rtcm_input=rtcm_input,
         rtcm_output=rtcm_output,
         radio_allowed_profiles=allowed_profiles,
+        rtcm_filter=_filter_config(rtcm) if role == "base" else FilterConfig(),
     )

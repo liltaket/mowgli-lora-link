@@ -22,6 +22,7 @@ from .config import ServiceConfig, load
 from .metrics import Metrics, serve_metrics
 from .modem import ModemTransport
 from .rtcm import RtcmFrame, RtcmStreamParser
+from .rtcm_filter import IngressProcessor
 
 LOG = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ class BaseService:
     ) -> None:
         self.config, self.transport, self.metrics = config, transport, metrics
         self.parser = RtcmStreamParser()
+        self.ingress = IngressProcessor(config.rtcm_filter, metrics)
         self.queue: deque[RtcmFrame] = deque()
         self.fragments: deque[tuple[application.Frame, float]] = deque()
         self.input_rate: deque[tuple[float, int, int]] = deque()
@@ -47,12 +49,14 @@ class BaseService:
         self.input_rate.append((now, len(chunk), len(frames)))
         self.metrics.add("rtcm_input_bytes", len(chunk))
         for frame in frames:
+            self.metrics.add("rtcm_frames_ingested")
+            self.metrics.add(f"rtcm_type_{frame.message_type}")
+            if not self.ingress.admit(frame):
+                continue
             self.queue.append(frame)
             if len(self.queue) > self.MAX_QUEUED_RTCM_FRAMES:
                 self.queue.popleft()
                 self.metrics.add("rtcm_frames_dropped_queue_full")
-            self.metrics.add("rtcm_frames_ingested")
-            self.metrics.add(f"rtcm_type_{frame.message_type}")
         self._update_queue_metrics(now)
         self.metrics.set("rtcm_crc_failures", self.parser.stats["crc_failures"])
         self._update_rates(now)
@@ -103,6 +107,7 @@ class BaseService:
         # fragment. Poll only when no application work was pending before this
         # tick; a diagnostic must not add latency to RTCM.
         self.transport.tick(diagnostics_idle=self.idle)
+        self.ingress.tick(now)
         for sequence, completed in self.transport.take_tx_outcomes():
             if sequence != self.in_flight:
                 self.metrics.add("radio_tx_unexpected_outcomes")

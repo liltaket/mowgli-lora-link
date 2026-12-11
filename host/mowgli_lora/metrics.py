@@ -13,7 +13,26 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class Metrics:
     def __init__(self) -> None:
         self._values: Counter[str] = Counter()
+        self._details: dict[str, object] = {}
+        self._warnings: dict[str, str] = {}
         self._lock = threading.Lock()
+
+    def set_detail(self, name: str, value: object) -> None:
+        """Publish a JSON-serialisable state object under ``/healthz``."""
+        with self._lock:
+            self._details[name] = value
+
+    def set_warning(self, name: str, message: str | None) -> None:
+        """Raise (or clear, with ``None``) a non-fatal health warning."""
+        with self._lock:
+            if message is None:
+                self._warnings.pop(name, None)
+            else:
+                self._warnings[name] = message
+
+    def health_extras(self) -> tuple[dict[str, object], dict[str, str]]:
+        with self._lock:
+            return dict(self._details), dict(self._warnings)
 
     def add(self, name: str, amount: int = 1) -> None:
         with self._lock:
@@ -79,6 +98,10 @@ def serve_metrics(
                 }
                 if not checks.get("radio_profile_allowed", True):
                     health["reason"] = "radio_profile_not_allowed"
+                details, warnings = metrics.health_extras()
+                health.update(details)
+                if warnings:
+                    health["warnings"] = warnings
                 if invocation_id:
                     health["invocation_id"] = invocation_id
                 body = json.dumps(health)
