@@ -347,7 +347,7 @@ class HealthzTest(unittest.TestCase):
         try:
             url = f"http://127.0.0.1:{server.server_address[1]}/healthz"
             try:
-                urllib.request.urlopen(url)  # noqa: S310
+                urllib.request.urlopen(url)
             except urllib.error.HTTPError as exc:
                 body = json.loads(exc.read())
                 exc.close()

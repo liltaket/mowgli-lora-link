@@ -51,6 +51,7 @@ jobs:
           cd "$clean_dir"
           for command in \
             mowgli-lora-base mowgli-lora-robot mowgli-lora-service-bench \
+            mowgli-lora-soak \
             mowgli-lora-rtcm-inspect mowgli-lora-rtcm-compare \
             mowgli-lora-rtcm-record mowgli-lora-rtcm-replay \
             mowgli-lora-mowgli-rtcm; do

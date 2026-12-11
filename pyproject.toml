@@ -13,6 +13,7 @@ dependencies = ["pyserial>=3.5", "PyYAML>=6.0"]
 mowgli-lora-base = "host.mowgli_lora.service:main_base"
 mowgli-lora-robot = "host.mowgli_lora.service:main_robot"
 mowgli-lora-service-bench = "host.mowgli_lora.service_bench:main"
+mowgli-lora-soak = "host.mowgli_lora.soak:main"
 mowgli-lora-rtcm-inspect = "host.mowgli_lora.rtcm_tool:main_inspect"
 mowgli-lora-rtcm-compare = "host.mowgli_lora.rtcm_tool:main_compare"
 mowgli-lora-rtcm-record = "host.mowgli_lora.rtcm_tool:main_record"
