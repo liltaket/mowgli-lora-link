@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import math
 import random
 import re
@@ -27,9 +28,14 @@ from .application import (
 from .duty_cycle import AirtimeBudget, max_window_usage
 from .mixed_bench import lora_airtime_s
 from .rf_budget import (
+    BAND_P_PHY,
+    BAND_P_SF6_PHY,
     BANDS_SE,
+    DEFAULT_PLAN,
+    HOST_OVERHEAD_S,
     PLANS,
     RTCM_SCENARIOS,
+    TRANSACTION_CEILING,
     Emission,
     RtcmMessage,
     afa_channels,
@@ -37,6 +43,7 @@ from .rf_budget import (
     bands_for,
     cca_threshold_dbm,
     erp_dbm,
+    load_recording,
     main,
     max_conducted_dbm,
     max_path_loss_db,
@@ -256,6 +263,177 @@ class PoliteAccessAndRangeTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 self.assertEqual(main(argv), 0)
             self.assertIn(text, output.getvalue())
+
+
+def write_recording(path, per_second_types, seconds, sizes=None):
+    sizes = sizes or {}
+    with path.open("wb") as sink:
+        sink.write(b"MLR1")
+        for second in range(seconds):
+            for index, typ in enumerate(per_second_types(second)):
+                raw = synthetic_rtcm(typ, sizes.get(typ, 100), second)
+                stamp = second * 1_000_000_000 + index * 1_000_000
+                sink.write(struct.pack(">QH", stamp, len(raw)) + raw)
+
+
+LIVE_TYPES = (1077, 1087, 1097, 1127, 1107, 1117, 1019, 1020, 1042, 1005, 1230)
+LIVE_SIZES = {1077: 446, 1087: 226, 1097: 446, 1127: 586, 1107: 120, 1117: 80}
+
+
+class BandPDefaultAndTransactionTests(unittest.TestCase):
+    def test_band_p_firmware_profiles_are_the_default_plans(self):
+        self.assertEqual(DEFAULT_PLAN, PLANS[0].key)
+        self.assertEqual(BAND_P_PHY, PLANS[0].emission.phy)
+        self.assertEqual(
+            (5, 250_000), (BAND_P_PHY.spreading_factor, BAND_P_PHY.bandwidth_hz)
+        )
+        sf6 = next(p for p in PLANS if p.key == "p-sf6-bw250")
+        self.assertEqual(BAND_P_SF6_PHY, sf6.emission.phy)
+        self.assertEqual(6, sf6.emission.phy.spreading_factor)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            self.assertEqual(0, main([]))
+        text = output.getvalue()
+        self.assertIn("[p-bw250]", text)
+        self.assertNotIn("[current]", text)
+        self.assertIn("transactions", text)
+
+    def test_all_plans_flag_lists_every_plan(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main(["--all-plans"])
+        for plan in PLANS:
+            self.assertIn(f"[{plan.key}]", output.getvalue())
+
+    def test_documented_full_packet_airtime_and_overhead(self):
+        self.assertAlmostEqual(BAND_P_PHY.time_on_air_s(218) * 1000, 59.7, delta=0.1)
+        # 72.7 ms transaction p95 minus the airtime of a full packet.
+        self.assertAlmostEqual(HOST_OVERHEAD_S * 1000, 72.7 - 59.7, delta=0.05)
+
+    def test_transaction_utilisation_exceeds_airtime_and_is_flagged(self):
+        live = next(s for s in RTCM_SCENARIOS if s.key == "live")
+        plan = next(p for p in PLANS if p.key == "p-bw250")
+        report = assess(plan, rtcm_traffic(live.messages), telemetry_traffic(2))
+        base = report["base"]
+        self.assertGreater(base["transaction_fraction"], base["airtime_fraction"])
+        self.assertFalse(base["transaction_ok"])
+        self.assertFalse(report["transaction_ok"])
+        diet = next(s for s in RTCM_SCENARIOS if s.key == "msm4-4c")
+        report = assess(plan, rtcm_traffic(diet.messages), telemetry_traffic(2))
+        self.assertLess(report["base"]["transaction_fraction"], TRANSACTION_CEILING)
+        self.assertTrue(report["transaction_ok"])
+        zero = assess(plan, rtcm_traffic(diet.messages), telemetry_traffic(2), 0.0)
+        self.assertAlmostEqual(
+            zero["base"]["transaction_fraction"], zero["base"]["airtime_fraction"], 4
+        )
+
+    def test_transaction_arithmetic_for_one_full_packet_per_second(self):
+        traffic = rtcm_traffic([RtcmMessage(0, 174 - 0)])
+        self.assertEqual([218], list(traffic.packets))
+        self.assertAlmostEqual(
+            traffic.transaction_fraction(BAND_P_PHY), 0.0597 + 0.013, delta=0.0002
+        )
+
+
+class FilteredRecordingTests(unittest.TestCase):
+    def test_msm4_filter_cuts_a_live_style_recording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "live.mlr"
+            # MSM7 only (the receiver emits no MSM4): fallback after 5 s.
+            write_recording(path, lambda s: LIVE_TYPES, 40, LIVE_SIZES)
+            plain, duration, summary = load_recording(path)
+            self.assertIsNone(summary["filter"])
+            from host.mowgli_lora.rtcm_filter import FilterConfig
+
+            kept, kept_duration, summary = load_recording(path, FilterConfig("msm4"))
+            self.assertEqual(duration, kept_duration)
+            self.assertLess(len(kept), len(plain))
+            self.assertEqual(
+                ["BeiDou", "GLONASS", "GPS", "Galileo"],
+                sorted(summary["msm7_fallback_constellations"]),
+            )
+            self.assertNotIn(1019, summary["forwarded_by_type"])
+            self.assertEqual(40, summary["dropped_by_type"][1019])
+            self.assertNotIn(1107, summary["forwarded_by_type"])
+            # 1005/1230 limited to every 10 s over 40 s of data.
+            self.assertEqual(4, summary["forwarded_by_type"][1005])
+            self.assertLess(rtcm_bytes_per_second(kept), rtcm_bytes_per_second(plain))
+            self.assertEqual(
+                {1077: 35, 1087: 35, 1097: 35, 1127: 35},
+                {
+                    t: n
+                    for t, n in summary["forwarded_by_type"].items()
+                    if 1077 <= t <= 1127
+                },
+            )
+
+    def test_msm4_recording_with_msm7_extras_keeps_only_msm4(self):
+        types = (1074, 1084, 1094, 1124, 1077, 1087, 1019, 1005)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "mixed.mlr"
+            write_recording(path, lambda s: types, 30, {1074: 150, 1084: 90})
+            from host.mowgli_lora.rtcm_filter import FilterConfig
+
+            _, _, summary = load_recording(path, FilterConfig("msm4"))
+            self.assertEqual([], summary["msm7_fallback_constellations"])
+            self.assertEqual(30, summary["forwarded_by_type"][1074])
+            self.assertNotIn(1077, summary["forwarded_by_type"])
+
+    def test_cli_filter_reports_before_and_after(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "live.mlr"
+            write_recording(path, lambda s: LIVE_TYPES, 40, LIVE_SIZES)
+            outputs = {}
+            for name in ("none", "msm4"):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    self.assertEqual(
+                        0,
+                        main(
+                            ["--rtcm-recording", str(path), "--filter", name, "--json"]
+                        ),
+                    )
+                outputs[name] = json.loads(output.getvalue())
+            self.assertLess(
+                outputs["msm4"][0]["base"]["airtime_fraction"],
+                outputs["none"][0]["base"]["airtime_fraction"],
+            )
+            text = io.StringIO()
+            with contextlib.redirect_stdout(text):
+                main(["--rtcm-recording", str(path), "--filter", "msm4"])
+            self.assertIn("filter msm4: recording", text.getvalue())
+            self.assertIn("MSM7 fallback active", text.getvalue())
+
+    def test_filter_requires_a_recording(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(2, main(["--filter", "msm4"]))
+
+
+class RangeOptionTests(unittest.TestCase):
+    def test_receive_gain_adds_range_and_transmit_gain_does_not(self):
+        base = range_table(1.5, 0.3)
+        better_rx = range_table(1.5, 0.3, rx_gain_dbi=5.15)
+        for low, high in zip(base, better_rx, strict=True):
+            self.assertAlmostEqual(
+                high["max_path_loss_db"] - low["max_path_loss_db"], 3.0, delta=0.06
+            )
+            self.assertGreater(high["range_m"]["25.0"], low["range_m"]["25.0"])
+        # e.r.p. is fixed by the band; antenna gain only moves conducted power.
+        band_p = next(b for b in BANDS_SE if b.key == "P")
+        self.assertAlmostEqual(
+            erp_dbm(max_conducted_dbm(band_p, 5.15, 1.0), 5.15, 1.0), 6.99, places=2
+        )
+
+    def test_sf6_range_row_exists_and_cli_options(self):
+        rows = {r["case"]: r for r in range_table(1.5, 0.3)}
+        self.assertGreater(
+            rows["band P, 5 mW, SF6/BW250"]["max_path_loss_db"],
+            rows["band P, 5 mW, SF5/BW250"]["max_path_loss_db"],
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            main(["--range", "--rx-gain-dbi", "5", "--margin-db", "15", "--json"])
+        self.assertIn("15.0", json.loads(output.getvalue())[0]["range_m"])
 
 
 class AirtimeBudgetTests(unittest.TestCase):

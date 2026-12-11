@@ -26,12 +26,27 @@ from .airtime import (
     LoRaPhy,
     rtcm_fragment_sizes,
 )
+from .profiles import BAND_P_PROFILE_ID, BAND_P_SF6_PROFILE_ID, PROFILE_PHY
+
+#: Band P firmware profiles (INFO profile_id 2 and 3).
+BAND_P_PHY = PROFILE_PHY[BAND_P_PROFILE_ID]
+BAND_P_SF6_PHY = PROFILE_PHY[BAND_P_SF6_PROFILE_ID]
 
 DIPOLE_GAIN_DBI = 2.15
 HOUR_S = 3600.0
 #: Planning ceiling for one half-duplex channel shared by base and robot,
 #: leaving room for turnaround, host latency and occasional retries.
 PRACTICAL_CHANNEL_OCCUPANCY = 0.60
+#: Host-side USB transaction overhead per transmitted packet.  The 2026-09
+#: physical diagnosis (docs/TEST_RESULTS.md) measured a transaction p95 of
+#: 72.7 ms for full 218-byte packets whose SF5/BW250 airtime is 59.7 ms, so
+#: about 13 ms per packet is USB, scheduling and TX turnaround.  The p95 makes
+#: this a pessimistic mean; replace it with a measurement from the
+#: ``mowgli-lora-soak`` report once band-P hardware is available.
+HOST_OVERHEAD_S = 0.013
+#: Planning ceiling for the share of time a modem's host transaction slot is
+#: busy (the single-command USB window is occupied for airtime + overhead).
+TRANSACTION_CEILING = 0.70
 
 
 @dataclass(frozen=True)
@@ -290,6 +305,15 @@ class Traffic:
             rate * phy.time_on_air_s(size) for size, rate in self.packets.items()
         )
 
+    def transaction_fraction(
+        self, phy: LoRaPhy, host_overhead_s: float = HOST_OVERHEAD_S
+    ) -> float:
+        """Share of time the modem's single USB command window is busy."""
+        return sum(
+            rate * (phy.time_on_air_s(size) + host_overhead_s)
+            for size, rate in self.packets.items()
+        )
+
     def max_packet_s(self, phy: LoRaPhy) -> float:
         return max((phy.time_on_air_s(size) for size in self.packets), default=0.0)
 
@@ -313,8 +337,18 @@ def telemetry_traffic(hz: float) -> Traffic:
     return traffic
 
 
-def recording_messages(path: Path) -> tuple[list[RtcmMessage], float]:
-    """Exact per-frame sizes from an ``MLR1`` recording, averaged over its span."""
+def load_recording(
+    path: Path, filter_config=None
+) -> tuple[list[RtcmMessage], float, dict]:
+    """Exact per-frame sizes from an ``MLR1`` recording, averaged over its span.
+
+    With ``filter_config`` the base-side RTCM filter (the same code the base
+    service runs) is applied first, using the recorded timestamps as the source
+    receive times.  The span stays the original capture's, so the result is the
+    rate that would actually be sent for that capture.
+    """
+    from host.mowgli_lora.rtcm import RtcmFrame
+    from host.mowgli_lora.rtcm_filter import RtcmFilter
     from host.mowgli_lora.rtcm_tool import _records
 
     records = list(_records(path))
@@ -323,7 +357,40 @@ def recording_messages(path: Path) -> tuple[list[RtcmMessage], float]:
     duration = (records[-1][0] - records[0][0]) / 1e9
     if duration <= 0:
         raise ValueError("recording has no positive duration")
-    return [RtcmMessage(0, len(raw), duration) for _, raw in records], duration
+    flt = RtcmFilter(filter_config) if filter_config is not None else None
+    kept: list[RtcmMessage] = []
+    source_bytes = 0
+    forwarded: dict[int, int] = defaultdict(int)
+    dropped: dict[int, int] = defaultdict(int)
+    for timestamp, raw in records:
+        message_type = int.from_bytes(raw[3:5], "big") >> 4
+        source_bytes += len(raw)
+        if flt is not None:
+            frame = RtcmFrame(raw, message_type, timestamp / 1e9)
+            if not flt.decide(frame).forward:
+                dropped[message_type] += 1
+                continue
+        forwarded[message_type] += 1
+        kept.append(RtcmMessage(message_type, len(raw), duration))
+    summary = {
+        "filter": None if flt is None else flt.config.preset,
+        "source_frames": len(records),
+        "source_bytes_per_second": source_bytes / duration,
+        "frames": len(kept),
+        "bytes_per_second": sum(m.frame_bytes for m in kept) / duration,
+        "forwarded_by_type": dict(sorted(forwarded.items())),
+        "dropped_by_type": dict(sorted(dropped.items())),
+        "msm7_fallback_constellations": (
+            [] if flt is None else flt.fallback_constellations(records[-1][0] / 1e9)
+        ),
+        "fallback_switches": 0 if flt is None else flt.switches,
+    }
+    return kept, duration, summary
+
+
+def recording_messages(path: Path) -> tuple[list[RtcmMessage], float]:
+    messages, duration, _ = load_recording(path)
+    return messages, duration
 
 
 # --------------------------------------------------------------------------
@@ -339,6 +406,18 @@ class Plan:
 
 
 PLANS: tuple[Plan, ...] = (
+    Plan(
+        "p-bw250",
+        "firmware profile 2 (default): 869.85 MHz SF5/BW250, +4 dBm conducted "
+        "(band P, 5 mW)",
+        Emission(869.85e6, BAND_P_PHY, 4),
+    ),
+    Plan(
+        "p-sf6-bw250",
+        "firmware profile 3 (range option): 869.85 MHz SF6/BW250, +4 dBm "
+        "conducted (band P, 5 mW)",
+        Emission(869.85e6, BAND_P_SF6_PHY, 4),
+    ),
     Plan(
         "current",
         "retired profile 1: 868.3 MHz SF5/BW500, +10 dBm conducted",
@@ -360,11 +439,6 @@ PLANS: tuple[Plan, ...] = (
         Emission(869.85e6, FIRMWARE_PHY_RANGE, 4),
     ),
     Plan(
-        "p-bw250",
-        "candidate: 869.85 MHz SF5/BW250, +4 dBm conducted (band P, 5 mW)",
-        Emission(869.85e6, LoRaPhy(5, 250_000), 4),
-    ),
-    Plan(
         "p-bw125",
         "candidate: 869.85 MHz SF5/BW125, +4 dBm conducted (band P, 5 mW)",
         Emission(869.85e6, LoRaPhy(5, 125_000), 4),
@@ -377,9 +451,15 @@ PLANS: tuple[Plan, ...] = (
 )
 
 
-def assess_transmitter(emission: Emission, traffic: Traffic) -> dict:
+DEFAULT_PLAN = "p-bw250"
+
+
+def assess_transmitter(
+    emission: Emission, traffic: Traffic, host_overhead_s: float = HOST_OVERHEAD_S
+) -> dict:
     phy = emission.phy
     airtime = traffic.airtime_fraction(phy)
+    transaction = traffic.transaction_fraction(phy, host_overhead_s)
     fits = bands_for(emission)
     low, high = emission.edges_hz()
     rows = []
@@ -413,6 +493,8 @@ def assess_transmitter(emission: Emission, traffic: Traffic) -> dict:
     return {
         "airtime_fraction": round(airtime, 5),
         "airtime_s_per_hour": round(airtime * HOUR_S, 1),
+        "transaction_fraction": round(transaction, 5),
+        "transaction_ok": transaction <= TRANSACTION_CEILING,
         "packets_per_second": round(traffic.packets_per_second, 2),
         "longest_packet_ms": round(traffic.max_packet_s(phy) * 1000, 2),
         "erp_dbm": round(emission.erp_dbm, 2),
@@ -421,9 +503,14 @@ def assess_transmitter(emission: Emission, traffic: Traffic) -> dict:
     }
 
 
-def assess(plan: Plan, rtcm: Traffic, telemetry: Traffic) -> dict:
-    base = assess_transmitter(plan.emission, rtcm)
-    robot = assess_transmitter(plan.emission, telemetry)
+def assess(
+    plan: Plan,
+    rtcm: Traffic,
+    telemetry: Traffic,
+    host_overhead_s: float = HOST_OVERHEAD_S,
+) -> dict:
+    base = assess_transmitter(plan.emission, rtcm, host_overhead_s)
+    robot = assess_transmitter(plan.emission, telemetry, host_overhead_s)
     channel = rtcm.merged(telemetry).airtime_fraction(plan.emission.phy)
     return {
         "plan": plan.key,
@@ -434,6 +521,8 @@ def assess(plan: Plan, rtcm: Traffic, telemetry: Traffic) -> dict:
         "robot": robot,
         "shared_channel_occupancy": round(channel, 4),
         "capacity_ok": channel <= PRACTICAL_CHANNEL_OCCUPANCY,
+        "transaction_ok": base["transaction_ok"] and robot["transaction_ok"],
+        "host_overhead_ms": round(host_overhead_s * 1000, 1),
         "lawful": bool(base["bands"])
         and any(row["lawful_by_duty_cycle"] for row in base["bands"])
         and any(row["lawful_by_duty_cycle"] for row in robot["bands"]),
@@ -548,10 +637,16 @@ RANGE_CASES = (
 )
 
 
-def range_table(h_tx_m: float, h_rx_m: float, margins=(10.0, 25.0)) -> list[dict]:
+def range_table(
+    h_tx_m: float,
+    h_rx_m: float,
+    margins=(10.0, 25.0),
+    rx_gain_dbi: float = DIPOLE_GAIN_DBI,
+) -> list[dict]:
+    """Receive antenna gain adds to range; transmit gain is inside the e.r.p."""
     rows = []
     for label, erp, phy in RANGE_CASES:
-        loss = max_path_loss_db(erp, phy)
+        loss = max_path_loss_db(erp, phy, rx_gain_dbi)
         rows.append(
             {
                 "case": label,
@@ -567,11 +662,30 @@ def range_table(h_tx_m: float, h_rx_m: float, margins=(10.0, 25.0)) -> list[dict
     return rows
 
 
-def _format(report: list[dict], scenario: RtcmScenario | None, rtcm_rate: float) -> str:
+def _format(
+    report: list[dict],
+    scenario: RtcmScenario | None,
+    rtcm_rate: float,
+    recording: dict | None = None,
+) -> str:
     lines = []
     if scenario is not None:
         lines.append(f"RTCM scenario {scenario.key}: {scenario.description}")
     lines.append(f"RTCM source rate {rtcm_rate:.0f} B/s")
+    if recording and recording["filter"]:
+        lines.append(
+            f"filter {recording['filter']}: recording "
+            f"{recording['source_bytes_per_second']:.0f} B/s "
+            f"({recording['source_frames']} frames) -> "
+            f"{recording['bytes_per_second']:.0f} B/s ({recording['frames']} frames)"
+        )
+        lines.append(f"  forwarded {recording['forwarded_by_type']}")
+        lines.append(f"  dropped   {recording['dropped_by_type']}")
+        if recording["msm7_fallback_constellations"]:
+            lines.append(
+                "  MSM7 fallback active for "
+                + ", ".join(recording["msm7_fallback_constellations"])
+            )
     for row in report:
         lines.append("")
         lines.append(f"[{row['plan']}] {row['description']}")
@@ -589,8 +703,14 @@ def _format(report: list[dict], scenario: RtcmScenario | None, rtcm_rate: float)
             item = row[side]
             lines.append(
                 f"  {side}: airtime {100 * item['airtime_fraction']:.2f} % "
-                f"({item['airtime_s_per_hour']:.0f} s/h), longest packet "
-                f"{item['longest_packet_ms']:.1f} ms"
+                f"({item['airtime_s_per_hour']:.0f} s/h), transactions "
+                f"{100 * item['transaction_fraction']:.1f} % of host time"
+                + (
+                    ""
+                    if item["transaction_ok"]
+                    else f" (OVER {100 * TRANSACTION_CEILING:.0f} %)"
+                )
+                + f", longest packet {item['longest_packet_ms']:.1f} ms"
             )
             if not item["bands"]:
                 lines.append("    does not fit any non-specific SRD band")
@@ -611,7 +731,11 @@ def _format(report: list[dict], scenario: RtcmScenario | None, rtcm_rate: float)
                     f"{band['edge_margin_khz']} kHz: {duty}{erp}: {verdict}"
                 )
         legal = "within" if row["lawful"] else "OUTSIDE"
-        usable = "usable" if row["lawful"] and row["capacity_ok"] else "not usable"
+        usable = (
+            "usable"
+            if row["lawful"] and row["capacity_ok"] and row["transaction_ok"]
+            else "not usable"
+        )
         lines.append(f"  => {legal} calculated limits; {usable} for this traffic")
     return "\n".join(lines)
 
@@ -631,6 +755,33 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="use exact frame sizes and rate from an MLR1 recording instead",
     )
+    parser.add_argument(
+        "--filter",
+        choices=("none", "msm4"),
+        default="none",
+        help="apply the base-side RTCM filter preset to --rtcm-recording first",
+    )
+    parser.add_argument(
+        "--no-msm7-fallback",
+        action="store_true",
+        help="with --filter msm4: never forward MSM7 in place of a missing MSM4",
+    )
+    parser.add_argument(
+        "--host-overhead-ms",
+        type=float,
+        default=HOST_OVERHEAD_S * 1000,
+        help="host USB/scheduling time per packet on top of airtime (default 13)",
+    )
+    parser.add_argument(
+        "--conducted-dbm",
+        type=float,
+        help="override the plans' conducted power (default +4 dBm for band P)",
+    )
+    parser.add_argument(
+        "--all-plans",
+        action="store_true",
+        help=f"assess every plan instead of only the default ({DEFAULT_PLAN})",
+    )
     parser.add_argument("--telemetry-hz", type=float, default=2.0)
     parser.add_argument("--plan", action="append", choices=[p.key for p in PLANS])
     parser.add_argument("--antenna-gain-dbi", type=float, default=DIPOLE_GAIN_DBI)
@@ -645,6 +796,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--range",
         action="store_true",
         help="link budget and flat-ground two-ray range comparison",
+    )
+    parser.add_argument(
+        "--rx-gain-dbi",
+        type=float,
+        default=DIPOLE_GAIN_DBI,
+        help="--range: receive antenna gain (adds to range; not part of e.r.p.)",
+    )
+    parser.add_argument(
+        "--margin-db",
+        type=float,
+        action="append",
+        help="--range: fade margin to tabulate (repeatable; default 10 and 25)",
     )
     parser.add_argument("--base-height-m", type=float, default=1.5)
     parser.add_argument("--robot-height-m", type=float, default=0.3)
@@ -699,12 +862,31 @@ def main(argv=None) -> int:
         if args.base_height_m <= 0 or args.robot_height_m <= 0:
             print("antenna heights must be positive", file=sys.stderr)
             return 2
-        rows = range_table(args.base_height_m, args.robot_height_m)
+        rows = range_table(
+            args.base_height_m,
+            args.robot_height_m,
+            tuple(args.margin_db) if args.margin_db else (10.0, 25.0),
+            args.rx_gain_dbi,
+        )
         _print_rows(rows, args, _range_line)
         return 0
     scenario = None
+    recording = None
+    if args.filter != "none" and not args.rtcm_recording:
+        print("--filter needs --rtcm-recording", file=sys.stderr)
+        return 2
+    if args.host_overhead_ms < 0:
+        print("--host-overhead-ms must be non-negative", file=sys.stderr)
+        return 2
     if args.rtcm_recording:
-        messages, _ = recording_messages(args.rtcm_recording)
+        from host.mowgli_lora.rtcm_filter import FilterConfig
+
+        config = (
+            None
+            if args.filter == "none"
+            else FilterConfig(args.filter, msm7_fallback=not args.no_msm7_fallback)
+        )
+        messages, _, recording = load_recording(args.rtcm_recording, config)
     else:
         scenario = next(s for s in RTCM_SCENARIOS if s.key == args.scenario)
         messages = list(scenario.messages)
@@ -717,7 +899,13 @@ def main(argv=None) -> int:
         ]
         _print_rows(rows, args, _polite_line)
         return 0
-    selected = [p for p in PLANS if not args.plan or p.key in args.plan]
+    if args.plan:
+        selected = [p for p in PLANS if p.key in args.plan]
+    elif args.all_plans:
+        selected = list(PLANS)
+    else:
+        selected = [p for p in PLANS if p.key == DEFAULT_PLAN]
+    overhead_s = args.host_overhead_ms / 1000
     report = []
     for plan in selected:
         emission = plan.emission
@@ -727,18 +915,20 @@ def main(argv=None) -> int:
             Emission(
                 emission.center_hz,
                 emission.phy,
-                emission.conducted_dbm,
+                emission.conducted_dbm
+                if args.conducted_dbm is None
+                else args.conducted_dbm,
                 args.antenna_gain_dbi,
                 args.loss_db,
                 emission.obw_factor,
                 emission.tolerance_ppm,
             ),
         )
-        report.append(assess(adjusted, rtcm, telemetry))
+        report.append(assess(adjusted, rtcm, telemetry, overhead_s))
     if args.json:
         print(json.dumps(report, indent=2))
     else:
-        print(_format(report, scenario, rtcm_bytes_per_second(messages)))
+        print(_format(report, scenario, rtcm_bytes_per_second(messages), recording))
     return 0
 
 
