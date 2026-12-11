@@ -4,19 +4,100 @@
 
 constexpr uint8_t SCK_PIN = 7, MISO_PIN = 8, MOSI_PIN = 9, NSS_PIN = 41, DIO1_PIN = 39,
                   RST_PIN = 42, BUSY_PIN = 40;
-constexpr float FREQ = 868.3F, BW = 500.0F;
-constexpr uint8_t SF = 5, CR = 5, V = 1;
-#ifndef MOWGLI_LORA_TX_POWER_DBM
-#define MOWGLI_LORA_TX_POWER_DBM 10
-#endif
+constexpr uint8_t V = 1;
 
+// ---------------------------------------------------------------------------
+// Radio profile, selected at compile time (PlatformIO env or -D flag).
+//
+// Profile id 1 was the historical 868.3 MHz / 500 kHz bench profile. It is
+// reserved and no longer built: continuous RTCM there needs far more than the
+// 1 % duty cycle of PTSFS 2025:1 section 141, and this firmware has no
+// duty-cycle limiter.
+//
+// Both supported profiles use Swedish SRD band P (PTSFS 2025:1 section 148):
+// 869.7-870.0 MHz, at most 5 mW e.r.p., no duty-cycle or LBT requirement,
+// occupied bandwidth at most 300 kHz. This is a design target. Nothing in the
+// firmware or the repository has measured e.r.p., occupied bandwidth,
+// band-edge emissions or frequency drift.
+// ---------------------------------------------------------------------------
+#ifndef MOWGLI_LORA_PROFILE_ID
+#define MOWGLI_LORA_PROFILE_ID 2
+#endif
+#if MOWGLI_LORA_PROFILE_ID == 2
+// P_SF5_BW250: default, lowest airtime.
+constexpr uint8_t SF = 5;
+#elif MOWGLI_LORA_PROFILE_ID == 3
+// P_SF6_BW250: range option, about 2.5 dB more sensitivity, about 1.9x airtime.
+constexpr uint8_t SF = 6;
+#else
+#error "MOWGLI_LORA_PROFILE_ID must be 2 (P_SF5_BW250) or 3 (P_SF6_BW250); id 1 is reserved"
+#endif
+constexpr uint8_t PROFILE_ID = MOWGLI_LORA_PROFILE_ID;
+constexpr uint32_t FREQ_HZ = 869850000UL, BW_HZ = 250000UL;
+constexpr uint8_t CR = 5;
+// SX126x needs a preamble of at least 12 symbols at SF5/SF6.
+constexpr uint16_t PREAMBLE_SYMBOLS = 12;
+constexpr float FREQ_MHZ = float(double(FREQ_HZ) / 1e6);
+constexpr float BW_KHZ = float(double(BW_HZ) / 1e3);
+
+// Nominal channel edges (centre +/- BW/2) must lie inside band P. This is the
+// nominal LoRa bandwidth, not a measured 99 % occupied bandwidth.
+constexpr uint32_t BAND_P_LOW_HZ = 869700000UL, BAND_P_HIGH_HZ = 870000000UL;
+static_assert(FREQ_HZ - BW_HZ / 2 >= BAND_P_LOW_HZ && FREQ_HZ + BW_HZ / 2 <= BAND_P_HIGH_HZ,
+              "channel edges (centre +/- bandwidth/2) must lie inside 869.700-870.000 MHz (band P)");
+
+// ---------------------------------------------------------------------------
+// E.r.p. guard.
+//   e.r.p.[cdBm] = power*100 + antenna gain[cdBi] - 215 - cable loss[cdB]
+// (215 cdB converts dBi to dBd; a half-wave dipole has 0 dBd = 2.15 dBi.)
+// Band P allows 5 mW e.r.p. = 6.99 dBm = 699 cdBm.
+//
+// The default is +4 dBm into a 2.15 dBi antenna with no cable loss: about
+// 2.5 mW e.r.p., roughly 3 dB below the limit. That margin is deliberate:
+// SX1262 output tolerance, matching network loss and the real antenna gain
+// are all unmeasured.
+// ---------------------------------------------------------------------------
+#ifndef MOWGLI_LORA_TX_POWER_DBM
+#define MOWGLI_LORA_TX_POWER_DBM 4
+#endif
+#ifndef MOWGLI_LORA_ANTENNA_GAIN_CDBI
+#define MOWGLI_LORA_ANTENNA_GAIN_CDBI 215
+#endif
+#ifndef MOWGLI_LORA_CABLE_LOSS_CDB
+#define MOWGLI_LORA_CABLE_LOSS_CDB 0
+#endif
 constexpr int8_t POWER = MOWGLI_LORA_TX_POWER_DBM;
-static_assert(POWER >= -9 && POWER <= 22,
+constexpr int16_t ANTENNA_GAIN_CDBI = MOWGLI_LORA_ANTENNA_GAIN_CDBI;
+constexpr int16_t CABLE_LOSS_CDB = MOWGLI_LORA_CABLE_LOSS_CDB;
+constexpr int32_t ERP_LIMIT_CDBM = 699;
+constexpr int32_t ERP_CDBM_WIDE = int32_t(MOWGLI_LORA_TX_POWER_DBM) * 100 +
+                                  int32_t(MOWGLI_LORA_ANTENNA_GAIN_CDBI) - 215 -
+                                  int32_t(MOWGLI_LORA_CABLE_LOSS_CDB);
+static_assert(MOWGLI_LORA_TX_POWER_DBM >= -9 && MOWGLI_LORA_TX_POWER_DBM <= 22,
               "MOWGLI_LORA_TX_POWER_DBM must be within the SX1262 -9 to +22 dBm range");
+static_assert(MOWGLI_LORA_ANTENNA_GAIN_CDBI >= -1000 && MOWGLI_LORA_ANTENNA_GAIN_CDBI <= 3000,
+              "MOWGLI_LORA_ANTENNA_GAIN_CDBI is in hundredths of dBi and must be -1000..3000");
+static_assert(MOWGLI_LORA_CABLE_LOSS_CDB >= 0 && MOWGLI_LORA_CABLE_LOSS_CDB <= 3000,
+              "MOWGLI_LORA_CABLE_LOSS_CDB is in hundredths of dB and must be 0..3000");
+static_assert(ERP_CDBM_WIDE <= ERP_LIMIT_CDBM,
+              "e.r.p. exceeds 5 mW (6.99 dBm) for band P: e.r.p. [cdBm] = "
+              "MOWGLI_LORA_TX_POWER_DBM*100 + MOWGLI_LORA_ANTENNA_GAIN_CDBI - 215 - "
+              "MOWGLI_LORA_CABLE_LOSS_CDB must be <= 699. Lower MOWGLI_LORA_TX_POWER_DBM or "
+              "use a lower-gain antenna or a lossier cable; see docs/HARDWARE.md");
+constexpr int16_t ERP_CDBM = int16_t(ERP_CDBM_WIDE);
+
 constexpr uint32_t TX_WATCHDOG_MS = 2000;
 constexpr size_t UH = 16, UM = 256, UD = 274, UE = 278, AM = 200, AD = 218, QD = 6;
-constexpr uint8_t HELLO = 1, SEND = 2, GET_STATUS = 3, GET_DIAGNOSTICS = 4, INFO = 0x81,
-                  TXOK = 0x82, STAT = 0x83, DIAGNOSTICS = 0x84, RX_EVENT = 0x90, ERR = 0xff;
+constexpr uint8_t HELLO = 1, SEND = 2, GET_STATUS = 3, GET_DIAGNOSTICS = 4, GET_RADIO_CONFIG = 5,
+                  INFO = 0x81, TXOK = 0x82, STAT = 0x83, DIAGNOSTICS = 0x84, RADIO_CONFIG = 0x85,
+                  RX_EVENT = 0x90, ERR = 0xff;
+// INFO capability bits. BENCH_PROFILE (1<<3) is deliberately not set by band-P builds.
+constexpr uint32_t CAP_OPAQUE_RADIO = 1u << 0, CAP_RX_METRICS = 1u << 1,
+                   CAP_LOCAL_TX_RESULT = 1u << 2, CAP_REGULATED_PROFILE = 1u << 4,
+                   CAP_RADIO_CONFIG = 1u << 5;
+constexpr uint32_t CAPABILITIES = CAP_OPAQUE_RADIO | CAP_RX_METRICS | CAP_LOCAL_TX_RESULT |
+                                  CAP_REGULATED_PROFILE | CAP_RADIO_CONFIG;
+constexpr size_t RADIO_CONFIG_LEN = 20;
 constexpr uint16_t E_UNSUPPORTED = 1, E_BAD = 2, E_NOTREADY = 3, E_WRONG = 4, E_BUSY = 5,
                    E_STALE = 6, E_REUSED = 7, E_RADIO = 8;
 SX1262 radio = new Module(NSS_PIN, DIO1_PIN, RST_PIN, BUSY_PIN);
@@ -142,6 +223,20 @@ bool dec(const uint8_t* a, size_t n, uint8_t* o, size_t* on)
   *on = wi;
   return true;
 }
+size_t radioConfigPayload(uint8_t* p)
+{
+  w32(p, FREQ_HZ);
+  w32(p + 4, BW_HZ);
+  p[8] = SF;
+  p[9] = CR;
+  w16(p + 10, PREAMBLE_SYMBOLS);
+  p[12] = uint8_t(POWER);
+  p[13] = 0;
+  w16(p + 14, uint16_t(ANTENNA_GAIN_CDBI));
+  w16(p + 16, uint16_t(CABLE_LOSS_CDB));
+  w16(p + 18, uint16_t(ERP_CDBM));
+  return RADIO_CONFIG_LEN;
+}
 bool protocolSelfTest()
 {
   static const uint8_t kCrcVector[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
@@ -153,9 +248,20 @@ bool protocolSelfTest()
   uint8_t encoded[UE], decoded[UD];
   const size_t encodedLength = enc(kUsbVector, sizeof(kUsbVector), encoded);
   size_t decodedLength = 0;
-  return dec(encoded, encodedLength, decoded, &decodedLength) &&
-         decodedLength == sizeof(kUsbVector) &&
-         memcmp(decoded, kUsbVector, sizeof(kUsbVector)) == 0;
+  if (!dec(encoded, encodedLength, decoded, &decodedLength) ||
+      decodedLength != sizeof(kUsbVector) || memcmp(decoded, kUsbVector, sizeof(kUsbVector)) != 0)
+    return false;
+  // The RADIO_CONFIG payload must round-trip the compiled profile and stay
+  // within the band-P e.r.p. limit.
+  uint8_t config[RADIO_CONFIG_LEN];
+  if (radioConfigPayload(config) != RADIO_CONFIG_LEN || r32(config) != FREQ_HZ ||
+      r32(config + 4) != BW_HZ || config[8] != SF || config[9] != CR ||
+      r16(config + 10) != PREAMBLE_SYMBOLS || int8_t(config[12]) != POWER || config[13] != 0 ||
+      int16_t(r16(config + 14)) != ANTENNA_GAIN_CDBI ||
+      int16_t(r16(config + 16)) != CABLE_LOSS_CDB || int16_t(r16(config + 18)) != ERP_CDBM ||
+      ERP_CDBM > ERP_LIMIT_CDBM)
+    return false;
+  return true;
 }
 bool putQ(const uint8_t* b, size_t n, bool event)
 {
@@ -380,12 +486,18 @@ void info(uint32_t seq)
   for (uint8_t i = 0; i < 6; i++)
     p[i] = m >> (8 * i);
   w32(p + 6, boot);
-  w32(p + 10, 15);
+  w32(p + 10, CAPABILITIES);
   w16(p + 14, AM);
   p[16] = ready;
-  p[17] = 1;
+  p[17] = PROFILE_ID;
   w32(p + 18, millis());
   reply(INFO, seq, p, 22);
+}
+void radioConfig(uint32_t seq)
+{
+  // Read-only description of the compiled profile; never touches the radio.
+  uint8_t p[RADIO_CONFIG_LEN];
+  reply(RADIO_CONFIG, seq, p, radioConfigPayload(p));
 }
 void status(uint32_t seq)
 {
@@ -580,6 +692,16 @@ void handle(const uint8_t* b, size_t n)
       diagnostics(seq);
     }
   }
+  else if (t == GET_RADIO_CONFIG)
+  {
+    if (pn)
+      error(seq, E_BAD, 0, t);
+    else
+    {
+      ++c.usbAccepted;
+      radioConfig(seq);
+    }
+  }
   else
     error(seq, E_UNSUPPORTED, 0, t);
 }
@@ -636,8 +758,8 @@ void setup()
     ++c.radio;
     return;
   }
-  // 12-symbol preamble is the shared Phase 3 bench profile at SF5.
-  int st = radio.begin(FREQ, BW, SF, CR, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, POWER, 12, 1.8, false);
+  int st = radio.begin(FREQ_MHZ, BW_KHZ, SF, CR, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, POWER,
+                       PREAMBLE_SYMBOLS, 1.8, false);
   if (st == RADIOLIB_ERR_NONE && radio.setCRC(true) == RADIOLIB_ERR_NONE &&
       radio.setDio2AsRfSwitch(true) == RADIOLIB_ERR_NONE)
   {
