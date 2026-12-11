@@ -18,17 +18,34 @@ control.
 ## Hardware and RF boundary
 
 Use an antenna on each radio before any transmission. Kit wiring is SCK=7,
-MISO=8, MOSI=9, NSS=41, DIO1=39, RESET=42, BUSY=40. The bench profile is
-868.3 MHz, 500 kHz, SF5, CR4/5, a 12-symbol preamble, private sync word, PHY
-CRC, and +10 dBm.
-It is prototype-only and regulatory-unverified; it is not a range, EU868,
-coexistence, duty-cycle, or production-link claim.
+MISO=8, MOSI=9, NSS=41, DIO1=39, RESET=42, BUSY=40.
 
-`modem_lab_17dbm` is a separately named lab build which sets the SX1262
-conducted-power configuration to +17 dBm at compile time. It leaves the
-normal `modem` profile at +10 dBm. Building that profile is not permission to
-transmit: the operator remains responsible for licence conditions, frequency,
-ERP (including antenna gain), duty cycle, and all applicable rules.
+The profile is chosen at compile time and reported in `INFO.profile_id`:
+
+| Id | Env | Profile |
+| ---: | --- | --- |
+| 2 | `modem` (default) | `P_SF5_BW250`: 869.850 MHz, 250 kHz, SF5 |
+| 3 | `modem_range` | `P_SF6_BW250`: 869.850 MHz, 250 kHz, SF6 |
+
+Both use CR4/5, a 12-symbol preamble, private sync word, PHY CRC and +4 dBm by
+default. They target Swedish SRD band P (PTSFS 2025:1 section 148: 869.7-870.0
+MHz, at most 5 mW e.r.p., no duty-cycle or LBT requirement, OBW at most 300
+kHz). Profile id 1, the old 868.3 MHz / 500 kHz / +10 dBm bench profile, is
+reserved and no longer built; the `modem_lab_17dbm` env is removed.
+
+A compile-time guard computes e.r.p. from `MOWGLI_LORA_TX_POWER_DBM` (default
+4), `MOWGLI_LORA_ANTENNA_GAIN_CDBI` (default 215) and
+`MOWGLI_LORA_CABLE_LOSS_CDB` (default 0) and fails the build above 5 mW. The
+default leaves about 3 dB of margin because SX1262 output tolerance, matching
+and the real antenna gain are unmeasured. See
+[HARDWARE.md](../../docs/HARDWARE.md) for the formula, a table and how to set
+the flags. Nothing has been measured: e.r.p., occupied bandwidth, band-edge
+emissions and frequency drift are open, and building is not permission to
+transmit. The operator remains responsible for the applicable rules.
+
+`GET_RADIO_CONFIG` returns the compiled frequency, bandwidth, SF, CR,
+preamble, power, antenna gain, cable loss and computed e.r.p. without touching
+the radio.
 
 ## Build and supervised flash
 
@@ -38,11 +55,14 @@ Build as the normal user:
 uvx --with intelhex platformio run -e modem
 ```
 
-Build the explicitly lab-only +17 dBm variant without flashing:
+Build the SF6 range profile without flashing:
 
 ```bash
-uvx --with intelhex platformio run -e modem_lab_17dbm
+uvx --with intelhex platformio run -e modem_range
 ```
+
+Both boards of a link must run the same profile. A build whose e.r.p. exceeds
+5 mW fails, for example with `-D MOWGLI_LORA_TX_POWER_DBM=8`.
 
 Only intentionally supervised table tests should flash the two boards, using
 the same image on both:

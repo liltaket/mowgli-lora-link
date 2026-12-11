@@ -91,23 +91,33 @@ The mixed STOP/telemetry/RTCM runner and its safe test modes are documented in
 
 ## RF and regulatory boundary
 
-The current shared bench profile is 868.3 MHz, 500 kHz bandwidth, SF5,
-CR 4/5, +10 dBm, private sync word, LoRa PHY CRC, and a 12-symbol preamble.
-It is technically exercised only in bounded bench and indoor tests; it is not
-an approved EU868 channel-access design.
+The firmware default is Swedish SRD band P (PTSFS 2025:1 section 148):
+869.850 MHz, 250 kHz bandwidth, SF5, CR 4/5, private sync word, PHY CRC, and
++4 dBm conducted power. The band allows at most 5 mW e.r.p. (6.99 dBm) with no
+duty-cycle or listen-before-talk requirement. Profile id 2 (`modem`) is SF5;
+profile id 3 (`modem_range`) is SF6 for about 2.5 dB more sensitivity at about
+1.9x the airtime. Profile id 1, the old 868.3 MHz / 500 kHz bench profile, is
+reserved and no longer built.
 
-The nominal synthetic multi-constellation RTCM profile is about 1.7 kB/s and
-would occupy roughly 33% of RF airtime with this profile. Do **not** run a long
-over-the-air full-rate soak merely because the modem can encode it.
+Two guards enforce this by construction. The firmware refuses to build when the
+e.r.p. computed from `MOWGLI_LORA_TX_POWER_DBM`, `MOWGLI_LORA_ANTENNA_GAIN_CDBI`
+and `MOWGLI_LORA_CABLE_LOSS_CDB` exceeds 5 mW, or when the nominal channel edges
+leave 869.7-870.0 MHz ([HARDWARE.md](docs/HARDWARE.md)). The host services read
+the modem's profile and refuse to transmit unless it is in
+`radio.allowed_profiles` (default `[2, 3]`); `/healthz` then returns 503 with
+reason `radio_profile_not_allowed`. The bench tools refuse profile 1 unless
+`--allow-legacy-profile` is passed.
 
-The [RF compliance assessment](docs/RF_COMPLIANCE_ASSESSMENT.md) concludes that
-continuous operation at 868.3 MHz is not lawful in Sweden: live RTCM needs
-about 44% airtime against a 1% (36 s/h) limit, and the `modem_lab_17dbm`
-build exceeds 25 mW e.r.p. with a dipole-gain antenna. The recommended path is
-869.7–870.0 MHz at ≤ 5 mW e.r.p. with MSM4 RTCM, which keeps all four
-constellations and every band. Multi-channel LBT + AFA at 25 mW in
-863–868.6 MHz is the documented plan B if range proves too short. Run the
-calculator with:
+This is a design target, not a compliance claim. Still not measured: e.r.p.
+(output tolerance, matching and the real antenna gain), occupied bandwidth,
+band-edge and spurious emissions, and frequency drift. A band-P channel is
+narrow, so airtime still limits throughput: the nominal synthetic
+multi-constellation MSM7 RTCM profile needs roughly 66 % of airtime at SF5/BW250
+and does not fit comfortably. The
+[RF compliance assessment](docs/RF_COMPLIANCE_ASSESSMENT.md) recommends MSM4
+content (all four constellations and every band) for band P, and documents why
+continuous operation at 868.3 MHz is not lawful in Sweden. Run the calculator
+with:
 
 ```bash
 python3 -m tools.lora_usb.rf_budget

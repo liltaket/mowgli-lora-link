@@ -69,10 +69,36 @@ active session and sequence zero.
 | `0x83` | `LINK_STATUS` | modem -> host | `boot_id:u32, uptime_ms:u32, radio_state:u8, reserved[3], tx_ok:u32, rx_ok:u32, rx_bad:u32, usb_bad:u32, radio_errors:u32, usb_event_drops:u32` |
 | `0x04` | `GET_DIAGNOSTICS` | host -> modem | empty |
 | `0x84` | `DIAGNOSTICS` | modem -> host | ten `u32` values described below |
+| `0x05` | `GET_RADIO_CONFIG` | host -> modem | empty |
+| `0x85` | `RADIO_CONFIG` | modem -> host | `frequency_hz:u32, bandwidth_hz:u32, spreading_factor:u8, coding_rate_denominator:u8, preamble_symbols:u16, tx_power_dbm:i8, reserved:u8 = 0, antenna_gain_cdbi:i16, cable_loss_cdb:i16, erp_cdbm:i16` (20 bytes) |
 | `0xff` | `ERROR` | modem -> host | `code:u16, driver_detail:i16, rejected_type:u8` |
 
 Capability bits are `OPAQUE_RADIO=1<<0`, `RX_METRICS=1<<1`,
-`LOCAL_TX_RESULT=1<<2`, and `BENCH_PROFILE=1<<3`.
+`LOCAL_TX_RESULT=1<<2`, `BENCH_PROFILE=1<<3`, `REGULATED_PROFILE=1<<4`, and
+`RADIO_CONFIG=1<<5`. Band-P builds clear `BENCH_PROFILE` and set
+`REGULATED_PROFILE` and `RADIO_CONFIG`; the retired 868.3 MHz firmware set
+`BENCH_PROFILE` only.
+
+`INFO.profile_id` identifies the compiled radio profile: `1` is the retired
+868.3 MHz / 500 kHz bench profile (reserved), `2` is `P_SF5_BW250`
+(869.850 MHz, 250 kHz, SF5) and `3` is `P_SF6_BW250` (same channel, SF6).
+Hosts that transmit should treat any profile outside an operator-approved set
+as unusable.
+
+### Radio configuration
+
+`GET_RADIO_CONFIG` is an additive read-only request, advertised by capability
+bit `RADIO_CONFIG`. It follows the normal request/response, session,
+cached-retransmission and error rules; a non-empty payload yields `BAD_PAYLOAD`.
+It does not change radio state and does not change the `LINK_STATUS` or
+`DIAGNOSTICS` layouts. `RADIO_CONFIG` reports the values compiled into the
+image: `frequency_hz` and `bandwidth_hz` in Hz, `coding_rate_denominator` as
+the `x` of CR 4/x, `tx_power_dbm` as the SX1262 conducted setting,
+`antenna_gain_cdbi` and `cable_loss_cdb` as the build-time declarations in
+hundredths of dBi and dB, and `erp_cdbm` as the computed e.r.p. in hundredths of
+dBm (`tx_power*100 + antenna_gain - 215 - cable_loss`). These are declared and
+computed values, not measurements. Hosts fetch it once per session after
+`HELLO`.
 
 Error codes are `UNSUPPORTED_TYPE=1`, `BAD_PAYLOAD=2`, `NOT_READY=3`,
 `WRONG_SESSION=4`, `BUSY=5`, `STALE_SEQUENCE=6`, `SEQUENCE_REUSED=7`,

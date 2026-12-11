@@ -6,6 +6,27 @@ Status: desk assessment made from calculations and the published rules. No RF
 measurement was made for it. Nothing here is legal advice, a test-lab
 opinion, or a declaration of conformity.
 
+## Status update (2026-12-12)
+
+The recommended band-P path is now implemented in the firmware and host. The
+rest of this document is the original desk assessment (2026-11-17) and
+describes the profile it assessed, which is no longer built.
+
+- Firmware profile 2 `P_SF5_BW250` (`modem`) and profile 3 `P_SF6_BW250`
+  (`modem_range`): 869.850 MHz, 250 kHz, +4 dBm conducted by default. Profile
+  id 1 (868.3 MHz) is reserved and not built; `modem_lab_17dbm` is removed.
+- A compile-time guard fails the build above 5 mW e.r.p., computed from the
+  power, declared antenna gain and cable loss, and when the nominal channel
+  edges leave 869.7-870.0 MHz. The default is about 2.5 mW e.r.p. for a
+  2.15 dBi antenna, about 3 dB of margin.
+- The modem reports its profile and compiled radio configuration
+  (`GET_RADIO_CONFIG`). Host services transmit only on profiles in
+  `radio.allowed_profiles` (default `[2, 3]`).
+- Not done: the RTCM content filter (MSM4) is a separate change. Nothing was
+  measured: e.r.p., occupied bandwidth, band-edge and spurious emissions and
+  frequency drift remain open (see "Remaining evidence"). The design targets
+  the band-P conditions; no compliance is claimed.
+
 ## Verdict
 
 **Continuous operation of today's profile would not be lawful in Sweden.**

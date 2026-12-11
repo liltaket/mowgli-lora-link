@@ -142,6 +142,18 @@ base additionally requires its RTCM source to be connected. A temporary source
 outage therefore returns HTTP 503 with `status: degraded` while the process
 stays alive and reconnects. `/metrics` remains HTTP 200 independently.
 
+The modem's radio profile is guarded. The service keeps `INFO.profile_id` and,
+when the modem advertises it, fetches `RADIO_CONFIG` once per session. Set
+`radio.allowed_profiles` in the YAML configuration (default `[2, 3]`, the band-P
+profiles). If the connected modem reports another profile, for example id 1
+from the retired 868.3 MHz firmware, the service sends nothing, `/healthz`
+returns HTTP 503 with `reason: radio_profile_not_allowed`, and the counter
+`radio_profile_not_allowed` increases. Gauges `modem_profile_id`,
+`modem_profile_blocked`, `radio_frequency_hz`, `radio_bandwidth_hz`,
+`radio_spreading_factor`, `radio_tx_power_dbm`, `radio_antenna_gain_cdbi`,
+`radio_cable_loss_cdb` and `radio_erp_cdbm` (hundredths of dBm, computed by the
+firmware from declared values, not measured) expose the active configuration.
+
 Metrics such as `usb_reconnects`, `rtcm_frames_ingested`, parser failures, and
 source connect/disconnect events are cumulative counters. Current-state values
 such as `modem_connected`, `modem_handshake_complete`, `modem_radio_ready`,

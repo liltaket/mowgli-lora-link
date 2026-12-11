@@ -1,7 +1,7 @@
 # Security and EU868 design boundary
 
-Status: design review only. No authenticated command path or compliant
-continuous-radio configuration is implemented yet.
+Status: design review only. No authenticated command path is implemented yet,
+and no radio measurement has been made for the band-P firmware profiles.
 
 ## Command security decision
 
@@ -43,13 +43,18 @@ Primary standards:
 - [RFC 9053: COSE algorithms](https://www.rfc-editor.org/rfc/rfc9053)
 - [RFC 9175: OSCORE Echo and request freshness](https://www.rfc-editor.org/rfc/rfc9175)
 
-## Current 868.3 MHz profile
+## Retired 868.3 MHz profile (profile id 1)
+
+The firmware no longer builds this profile; the section describes why. The
+band-P profiles that replace it (ids 2 and 3) are described in
+[HARDWARE.md](HARDWARE.md). Modems still flashed with the old firmware report
+profile id 1, and the host refuses it by default.
 
 The calculated assessment with sources, the per-band arithmetic, and the
 recommended path are in
 [RF_COMPLIANCE_ASSESSMENT.md](RF_COMPLIANCE_ASSESSMENT.md).
 
-The present bench profile is 868.3 MHz, 500 kHz, SF5, CR4/5, +10 dBm radio
+The retired bench profile was 868.3 MHz, 500 kHz, SF5, CR4/5, +10 dBm radio
 setting, and about 33% aggregate airtime at the synthetic nominal RTCM load.
 It is not approved for continuous operation.
 
@@ -65,16 +70,17 @@ LoRa CAD detects LoRa activity and is not by itself a calibrated all-signal
 energy detector or compliance proof. LBT/AFA cannot make the current roughly
 33% single-channel traffic unrestricted.
 
-## Lower-power band candidate
+## Lower-power band candidate (now the firmware default)
 
-The first continuous-capacity candidate to investigate is 869.85 MHz,
+The firmware default is now the band-P candidate below (profile ids 2 and 3);
+the measurement list that follows still applies and is still open. The
+candidate is 869.85 MHz,
 250 kHz, at no more than 5 mW measured ERP. PTSFS 2025:1 section 148 lists
 869.7–870.0 MHz with a 5 mW ERP limit and without the corresponding duty-cycle
 condition. At 869.85 MHz a nominal 250 kHz signal spans 869.725–869.975 MHz,
 leaving only 25 kHz nominal margin at each band edge.
 
-This is a candidate, not a configuration change or compliance claim. Before
-using it, measure with the final board, antenna, cable, enclosure, frequency
+This is a design target, not a compliance claim. Before relying on it, measure with the final board, antenna, cable, enclosure, frequency
 tolerance, and firmware:
 
 - maximum ERP;

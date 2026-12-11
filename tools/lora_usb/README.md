@@ -27,6 +27,12 @@ application sequence, RTT, RSSI/SNR, modem counters, and failures. A serial
 timeout means the transmission outcome is unknown; the tool does not
 automatically resend it.
 
+Each physical tool (`bench`, `mixed_bench --mode physical`, and
+`mowgli_lora.service_bench`) prints both modems' radio profile and refuses
+anything but the band-P profiles 2 and 3. Modems still running the retired
+868.3 MHz firmware report profile 1; pass `--allow-legacy-profile` only for a
+short bounded bench run on them, since continuous use there is not lawful.
+
 Run pure protocol tests without hardware or pyserial:
 
 ```sh

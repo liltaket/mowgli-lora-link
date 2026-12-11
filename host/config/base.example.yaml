@@ -4,6 +4,11 @@ modem:
   device: /dev/serial/by-id/usb-Espressif_XIAO_ESP32S3_BASE-if00
   baudrate: 115200
   reconnect_seconds: 1
+radio:
+  # Modem radio profiles this host may transmit on (INFO profile_id):
+  # 2 = P_SF5_BW250, 3 = P_SF6_BW250 (band P, 869.850 MHz). Profile 1 is the
+  # retired 868.3 MHz bench profile; do not add it for continuous operation.
+  allowed_profiles: [2, 3]
 rtcm:
   input:
     type: tcp
