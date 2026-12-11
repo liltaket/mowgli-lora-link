@@ -6,7 +6,7 @@ import logging
 import random
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from tools.lora_usb import protocol
 from tools.lora_usb.protocol import StreamDecoder
@@ -27,6 +27,7 @@ class ModemTransport:
         baudrate: int = 115200,
         reconnect_seconds: float = 1.0,
         serial_factory: Callable[..., object] | None = None,
+        allowed_profiles: Iterable[int] | None = None,
     ) -> None:
         self.device, self.metrics = device, metrics
         self.baudrate, self.reconnect_seconds = baudrate, reconnect_seconds
@@ -38,6 +39,17 @@ class ModemTransport:
         self.boot_id: int | None = None
         self.handshake_complete = False
         self.radio_ready = False
+        #: Radio profile ids the host may transmit on. ``None`` disables the
+        #: guard (tests and tools); the services always set it from
+        #: ``radio.allowed_profiles``.
+        self.allowed_profiles: frozenset[int] | None = (
+            None if allowed_profiles is None else frozenset(allowed_profiles)
+        )
+        #: INFO ``profile_id`` / ``capabilities`` of the current session, and
+        #: the RADIO_CONFIG fetched once after HELLO (``None`` until known).
+        self.profile_id: int | None = None
+        self.capabilities = 0
+        self.radio_config: protocol.RadioConfig | None = None
         self.pending: dict[int, tuple[int, float]] = {}
         self.received: deque[bytes] = deque()
         self._tx_outcomes: deque[tuple[int, bool | None]] = deque()
@@ -49,6 +61,21 @@ class ModemTransport:
         self.metrics.set("modem_handshake_complete", 0)
         self.metrics.set("modem_ready_for_send", 0)
         self.metrics.set("modem_radio_ready", 0)
+        self.metrics.set("modem_profile_id", 0)
+        self.metrics.set("modem_profile_blocked", 0)
+
+    @property
+    def profile_allowed(self) -> bool:
+        """False once INFO reported a profile outside ``allowed_profiles``.
+
+        Before INFO the profile is unknown; ``ready_for_send`` is already false
+        then because the handshake is incomplete.
+        """
+        return (
+            self.allowed_profiles is None
+            or self.profile_id is None
+            or self.profile_id in self.allowed_profiles
+        )
 
     @property
     def connected(self) -> bool:
@@ -102,6 +129,7 @@ class ModemTransport:
         self._timed_out_radio.clear()
         self.handshake_complete = False
         self.radio_ready = False
+        self._forget_radio_identity()
         # These must change synchronously with a USB error: /healthz is often
         # the only signal systemd/supervisors have before the next reconnect.
         self.metrics.set("modem_connected", 0)
@@ -140,9 +168,17 @@ class ModemTransport:
         self.handshake_complete = False
         self.radio_ready = False
         self._last_radio_rx = 0.0
+        self._forget_radio_identity()
         self.metrics.set("modem_handshake_complete", 0)
         self.metrics.set("modem_ready_for_send", 0)
         self.metrics.set("modem_radio_ready", 0)
+
+    def _forget_radio_identity(self) -> None:
+        self.profile_id = None
+        self.capabilities = 0
+        self.radio_config = None
+        self.metrics.set("modem_profile_id", 0)
+        self.metrics.set("modem_profile_blocked", 0)
 
     def _rotate_before_sequence_wrap(self) -> bool:
         if self.sequence != 0xFFFFFFFF:
@@ -165,6 +201,9 @@ class ModemTransport:
         self._request(protocol.HELLO)
 
     def send_air(self, payload: bytes) -> int | None:
+        if not self.profile_allowed:
+            self.metrics.add("radio_send_blocked_profile_not_allowed")
+            return None
         if not self.ready_for_send:
             self.metrics.add("radio_send_disconnected")
             return None
@@ -188,6 +227,7 @@ class ModemTransport:
             self.connected
             and self.handshake_complete
             and self.radio_ready
+            and self.profile_allowed
             and not self.pending
         )
 
@@ -224,6 +264,14 @@ class ModemTransport:
                     self._restart_host_session("malformed INFO during HELLO")
                     continue
                 self.pending.pop(frame.sequence)
+                self._request_radio_config_if_advertised()
+            elif frame.msg_type == protocol.RADIO_CONFIG:
+                request = self.pending.get(frame.sequence)
+                if request is None or request[0] != protocol.GET_RADIO_CONFIG:
+                    self.metrics.add("usb_unexpected_radio_config")
+                    continue
+                self.pending.pop(frame.sequence)
+                self._handle_radio_config(frame.payload)
             elif frame.msg_type == protocol.RADIO_TX_RESULT:
                 request = self.pending.get(frame.sequence)
                 if request is None and frame.sequence in self._timed_out_radio:
@@ -284,6 +332,8 @@ class ModemTransport:
                     self.metrics.add("usb_response_timeouts")
                     continue
                 self.pending.pop(sequence)
+                if typ == protocol.GET_RADIO_CONFIG:
+                    self.metrics.add("radio_config_timeouts")
                 if typ == protocol.HELLO:
                     self.metrics.add("hello_timeouts")
                     self._restart_host_session("HELLO response timed out")
@@ -358,6 +408,7 @@ class ModemTransport:
             self._restart_host_session("firmware rejected HELLO")
         elif code == protocol.ERROR_CODE_WRONG_SESSION and request_type in {
             protocol.GET_DIAGNOSTICS,
+            protocol.GET_RADIO_CONFIG,
             protocol.RADIO_SEND,
         }:
             self.metrics.add("modem_wrong_session_recoveries")
@@ -382,7 +433,15 @@ class ModemTransport:
 
     def _handle_info(self, payload: bytes) -> bool:
         try:
-            _, boot_id, _, _, radio_ready, _, _ = protocol.parse_info(payload)
+            (
+                _,
+                boot_id,
+                capabilities,
+                _,
+                radio_ready,
+                profile_id,
+                _,
+            ) = protocol.parse_info(payload)
         except protocol.ProtocolError:
             self.metrics.add("info_decode_failures")
             return False
@@ -391,11 +450,50 @@ class ModemTransport:
         self.boot_id = boot_id
         self.handshake_complete = True
         self.radio_ready = bool(radio_ready)
+        self.profile_id = profile_id
+        self.capabilities = capabilities
+        self.radio_config = None
+        blocked = not self.profile_allowed
+        self.metrics.set("modem_profile_id", profile_id)
+        self.metrics.set("modem_capabilities", capabilities)
+        self.metrics.set("modem_profile_blocked", int(blocked))
+        if blocked:
+            self.metrics.add("radio_profile_not_allowed")
+            LOG.error(
+                "modem radio profile %d is not in radio.allowed_profiles %s; "
+                "this host will not transmit",
+                profile_id,
+                sorted(self.allowed_profiles or ()),
+            )
         self.metrics.set("modem_boot_id", boot_id)
         self.metrics.set("modem_radio_ready", int(self.radio_ready))
         self.metrics.set("modem_connected", 1)
         self.metrics.set("modem_handshake_complete", 1)
         return True
+
+    def _request_radio_config_if_advertised(self) -> None:
+        """Fetch RADIO_CONFIG once per session, inside the one-command window."""
+        if not self.capabilities & protocol.CAP_RADIO_CONFIG:
+            return
+        try:
+            self._request(protocol.GET_RADIO_CONFIG)
+        except OSError:
+            self.metrics.add("radio_config_request_write_failures")
+
+    def _handle_radio_config(self, payload: bytes) -> None:
+        try:
+            config = protocol.parse_radio_config(payload)
+        except protocol.ProtocolError:
+            self.metrics.add("radio_config_decode_failures")
+            return
+        self.radio_config = config
+        self.metrics.set("radio_frequency_hz", config.frequency_hz)
+        self.metrics.set("radio_bandwidth_hz", config.bandwidth_hz)
+        self.metrics.set("radio_spreading_factor", config.spreading_factor)
+        self.metrics.set("radio_tx_power_dbm", config.tx_power_dbm)
+        self.metrics.set("radio_antenna_gain_cdbi", config.antenna_gain_cdbi)
+        self.metrics.set("radio_cable_loss_cdb", config.cable_loss_cdb)
+        self.metrics.set("radio_erp_cdbm", config.erp_cdbm)
 
     def _handle_diagnostics(self, payload: bytes) -> None:
         try:

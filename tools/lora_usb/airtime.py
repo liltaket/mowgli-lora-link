@@ -89,8 +89,12 @@ class LoRaPhy:
         )
 
 
-#: Profile compiled into ``firmware/lora_radio/src/main.cpp``.
-FIRMWARE_PHY = LoRaPhy(spreading_factor=5, bandwidth_hz=500_000)
+#: Profile 2 (`modem` env, `P_SF5_BW250`) in ``firmware/lora_radio/src/main.cpp``.
+FIRMWARE_PHY = LoRaPhy(spreading_factor=5, bandwidth_hz=250_000)
+#: Profile 3 (`modem_range` env, `P_SF6_BW250`): same channel, SF6.
+FIRMWARE_PHY_RANGE = LoRaPhy(spreading_factor=6, bandwidth_hz=250_000)
+#: Retired profile 1 (868.3 MHz bench profile, SF5/BW500); no longer built.
+LEGACY_BENCH_PHY = LoRaPhy(spreading_factor=5, bandwidth_hz=500_000)
 #: Profile used before PR #2; earlier recorded airtime estimates used it.
 LEGACY_BW250_PHY = LoRaPhy(spreading_factor=5, bandwidth_hz=250_000)
 

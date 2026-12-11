@@ -12,8 +12,33 @@ MAX_DECODED = 274
 HELLO, INFO, RADIO_SEND, RADIO_TX_RESULT = 0x01, 0x81, 0x02, 0x82
 GET_LINK_STATUS, LINK_STATUS = 0x03, 0x83
 GET_DIAGNOSTICS, DIAGNOSTICS = 0x04, 0x84
+GET_RADIO_CONFIG, RADIO_CONFIG = 0x05, 0x85
 RADIO_RX, ERROR = 0x90, 0xFF
 ERROR_CODE_WRONG_SESSION = 4
+
+# INFO capability bits.
+CAP_OPAQUE_RADIO = 1 << 0
+CAP_RX_METRICS = 1 << 1
+CAP_LOCAL_TX_RESULT = 1 << 2
+#: Historical 868.3 MHz bench profile (profile id 1). Not set by band-P builds.
+CAP_BENCH_PROFILE = 1 << 3
+#: The build targets a regulated band (band P, 5 mW e.r.p.), not a bench profile.
+CAP_REGULATED_PROFILE = 1 << 4
+#: The modem answers GET_RADIO_CONFIG.
+CAP_RADIO_CONFIG = 1 << 5
+
+#: Profile id 1 is reserved for the old 868.3 MHz bench profile.
+PROFILE_LEGACY_BENCH = 1
+PROFILE_P_SF5_BW250 = 2
+PROFILE_P_SF6_BW250 = 3
+PROFILE_NAMES = {
+    PROFILE_LEGACY_BENCH: "legacy_868.3_bench",
+    PROFILE_P_SF5_BW250: "P_SF5_BW250",
+    PROFILE_P_SF6_BW250: "P_SF6_BW250",
+}
+RADIO_CONFIG_SIZE = 20
+#: Profiles the bench tools accept; the legacy bench profile needs an override.
+BENCH_ALLOWED_PROFILES = frozenset({PROFILE_P_SF5_BW250, PROFILE_P_SF6_BW250})
 
 
 class ProtocolError(ValueError):
@@ -178,6 +203,30 @@ def parse_info(p):
     return struct.unpack(">6sI I H B B I", p)
 
 
+def describe_profile(profile_id: int) -> str:
+    return f"{profile_id} ({PROFILE_NAMES.get(profile_id, 'unknown')})"
+
+
+def check_bench_profile(role: str, profile_id: int, allow_legacy: bool = False) -> str:
+    """Return a one-line profile description or raise ProtocolError.
+
+    Profile 1 (the old 868.3 MHz bench profile) is refused unless
+    ``allow_legacy`` is set; unknown profile ids are always refused.
+    """
+    text = f"{role} modem radio profile {describe_profile(profile_id)}"
+    if profile_id in BENCH_ALLOWED_PROFILES:
+        return text
+    if profile_id == PROFILE_LEGACY_BENCH:
+        if allow_legacy:
+            return text + " [legacy override: not lawful for continuous use]"
+        raise ProtocolError(
+            f"{text} is refused: the legacy 868.3 MHz bench profile is not "
+            "lawful for continuous use; flash a band-P build or pass "
+            "--allow-legacy-profile for a short bounded bench run"
+        )
+    raise ProtocolError(f"{text} is refused: unknown radio profile")
+
+
 def parse_tx_result(p):
     if len(p) != 12:
         raise ProtocolError("bad TX_RESULT payload")
@@ -203,6 +252,50 @@ def parse_diagnostics(p):
     if len(p) != 40:
         raise ProtocolError("bad DIAGNOSTICS payload")
     return struct.unpack(">IIIIIIIIII", p)
+
+
+@dataclass(frozen=True)
+class RadioConfig:
+    """Compiled radio configuration reported by RADIO_CONFIG (0x85)."""
+
+    frequency_hz: int
+    bandwidth_hz: int
+    spreading_factor: int
+    coding_rate_denominator: int
+    preamble_symbols: int
+    tx_power_dbm: int
+    antenna_gain_cdbi: int
+    cable_loss_cdb: int
+    #: Computed e.r.p. in hundredths of dBm.
+    erp_cdbm: int
+
+
+def encode_radio_config(config: RadioConfig) -> bytes:
+    """Encode a RADIO_CONFIG payload (used by tests and fake modems)."""
+    return struct.pack(
+        ">IIBBHbBhhh",
+        config.frequency_hz,
+        config.bandwidth_hz,
+        config.spreading_factor,
+        config.coding_rate_denominator,
+        config.preamble_symbols,
+        config.tx_power_dbm,
+        0,
+        config.antenna_gain_cdbi,
+        config.cable_loss_cdb,
+        config.erp_cdbm,
+    )
+
+
+def parse_radio_config(p) -> RadioConfig:
+    if len(p) != RADIO_CONFIG_SIZE:
+        raise ProtocolError("bad RADIO_CONFIG payload")
+    (freq, bw, sf, cr, preamble, power, reserved, gain, loss, erp) = struct.unpack(
+        ">IIBBHbBhhh", p
+    )
+    if reserved:
+        raise ProtocolError("bad RADIO_CONFIG payload")
+    return RadioConfig(freq, bw, sf, cr, preamble, power, gain, loss, erp)
 
 
 def parse_error(p):

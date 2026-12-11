@@ -103,3 +103,26 @@ rtcm:
                     self.assertRaises((ValueError, TypeError)),
                 ):
                     self._load_text(directory, text)
+
+    def test_radio_allowed_profiles_default_and_validation(self):
+        prefix = """role: robot
+modem: {device: /dev/serial/by-id/usb-test}
+rtcm:
+  output: {type: tcp, bind: 127.0.0.1, port: 2233}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(
+                (2, 3), self._load_text(directory, prefix).radio_allowed_profiles
+            )
+            config = self._load_text(
+                directory, prefix + "radio:\n  allowed_profiles: [3, 2, 3]\n"
+            )
+            self.assertEqual((2, 3), config.radio_allowed_profiles)
+            for value in ("[]", "2", "[0]", "[256]", "[true]", "['2']", "[2.5]"):
+                with (
+                    self.subTest(value=value),
+                    self.assertRaises((ValueError, TypeError)),
+                ):
+                    self._load_text(
+                        directory, prefix + f"radio:\n  allowed_profiles: {value}\n"
+                    )

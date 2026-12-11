@@ -5,10 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 import time
 from pathlib import Path
 
 from tools.lora_usb.application import synthetic_epoch
+from tools.lora_usb.protocol import (
+    BENCH_ALLOWED_PROFILES,
+    PROFILE_LEGACY_BENCH,
+)
 
 from .config import ModemConfig, ServiceConfig
 from .metrics import Metrics
@@ -46,10 +51,21 @@ def _error_counts(
     }
 
 
-def run(base_port: str, robot_port: str, duration_s: float, rtcm_hz: float) -> dict:
+def run(
+    base_port: str,
+    robot_port: str,
+    duration_s: float,
+    rtcm_hz: float,
+    allow_legacy_profile: bool = False,
+) -> dict:
     base_metrics, robot_metrics = Metrics(), Metrics()
-    base_transport = ModemTransport(base_port, base_metrics)
-    robot_transport = ModemTransport(robot_port, robot_metrics)
+    allowed = set(BENCH_ALLOWED_PROFILES)
+    if allow_legacy_profile:
+        allowed.add(PROFILE_LEGACY_BENCH)
+    base_transport = ModemTransport(base_port, base_metrics, allowed_profiles=allowed)
+    robot_transport = ModemTransport(
+        robot_port, robot_metrics, allowed_profiles=allowed
+    )
     base = BaseService(
         ServiceConfig("base", ModemConfig(base_port)),
         base_transport,
@@ -73,6 +89,8 @@ def run(base_port: str, robot_port: str, duration_s: float, rtcm_hz: float) -> d
                 next_epoch += 1.0 / rtcm_hz
             base.step(now)
             robot.step(now)
+            if not (base_transport.profile_allowed and robot_transport.profile_allowed):
+                break
             if elapsed >= duration_s and base.idle:
                 break
             if elapsed >= duration_s + 2.0:
@@ -81,6 +99,13 @@ def run(base_port: str, robot_port: str, duration_s: float, rtcm_hz: float) -> d
     finally:
         base_transport.close()
         robot_transport.close()
+    profiles = {
+        "base": base_transport.profile_id,
+        "robot": robot_transport.profile_id,
+    }
+    profile_refused = not (
+        base_transport.profile_allowed and robot_transport.profile_allowed
+    )
     comparison = compare_frames(source, output.frames)
     base_snapshot = base_metrics.snapshot()
     robot_snapshot = robot_metrics.snapshot()
@@ -89,7 +114,10 @@ def run(base_port: str, robot_port: str, duration_s: float, rtcm_hz: float) -> d
         "mode": "physical-pi-service",
         "duration_s": duration_s,
         "rtcm_hz": rtcm_hz,
+        "modem_profiles": profiles,
+        "radio_profile_refused": profile_refused,
         "pass": bool(source)
+        and not profile_refused
         and comparison["byte_exact_ordered_match"]
         and not any(errors.values()),
         "comparison": comparison,
@@ -107,13 +135,32 @@ def main() -> int:
     parser.add_argument("--robot-port", required=True)
     parser.add_argument("--duration-s", type=float, default=20.0)
     parser.add_argument("--rtcm-hz", type=float, default=0.75)
+    parser.add_argument(
+        "--allow-legacy-profile",
+        action="store_true",
+        help="permit modems still running the legacy 868.3 MHz profile 1 "
+        "(bounded bench runs only; not lawful for continuous use)",
+    )
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     if not 0 < args.duration_s <= 30:
         parser.error("physical service bench duration must be in (0, 30] seconds")
     if not math.isfinite(args.rtcm_hz) or not 0 < args.rtcm_hz <= 1:
         parser.error("physical service bench RTCM rate must be in (0, 1] Hz")
-    report = run(args.base_port, args.robot_port, args.duration_s, args.rtcm_hz)
+    report = run(
+        args.base_port,
+        args.robot_port,
+        args.duration_s,
+        args.rtcm_hz,
+        args.allow_legacy_profile,
+    )
+    print(f"modem radio profiles: {report['modem_profiles']}", file=sys.stderr)
+    if report["radio_profile_refused"]:
+        print(
+            "refused: modem radio profile is not allowed; flash a band-P build "
+            "or pass --allow-legacy-profile for a short bounded bench run",
+            file=sys.stderr,
+        )
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")

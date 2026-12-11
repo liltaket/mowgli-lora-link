@@ -24,6 +24,8 @@ class ServiceConfig:
     logging_level: str = "INFO"
     rtcm_input: dict[str, Any] = field(default_factory=dict)
     rtcm_output: dict[str, Any] = field(default_factory=dict)
+    #: Modem radio profile ids this host may transmit on (INFO ``profile_id``).
+    radio_allowed_profiles: tuple[int, ...] = (2, 3)
 
 
 def _mapping(value: object, name: str) -> dict[str, Any]:
@@ -50,6 +52,19 @@ def _positive_int(value: object, name: str) -> int:
     if result <= 0:
         raise ValueError(f"{name} must be positive")
     return result
+
+
+def _allowed_profiles(value: object) -> tuple[int, ...]:
+    if not isinstance(value, list) or not value:
+        raise ValueError("radio.allowed_profiles must be a non-empty list")
+    profiles = set()
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise TypeError("radio.allowed_profiles entries must be integers")
+        if not 1 <= item <= 255:
+            raise ValueError("radio.allowed_profiles entries must be in range 1..255")
+        profiles.add(item)
+    return tuple(sorted(profiles))
 
 
 def _rtcm_config(
@@ -101,6 +116,8 @@ def load(path: str | Path) -> ServiceConfig:
         raise ValueError("modem.device must use stable /dev/serial/by-id/... path")
     metrics = _mapping(data.get("metrics") or {}, "metrics")
     rtcm = _mapping(data.get("rtcm"), "rtcm")
+    radio = _mapping(data.get("radio") or {}, "radio")
+    allowed_profiles = _allowed_profiles(radio.get("allowed_profiles", [2, 3]))
     logging_config = _mapping(data.get("logging") or {}, "logging")
     baudrate = _positive_int(modem.get("baudrate", 115200), "modem.baudrate")
     reconnect_seconds = float(modem.get("reconnect_seconds", 1.0))
@@ -129,4 +146,5 @@ def load(path: str | Path) -> ServiceConfig:
         logging_level=level,
         rtcm_input=rtcm_input,
         rtcm_output=rtcm_output,
+        radio_allowed_profiles=allowed_profiles,
     )

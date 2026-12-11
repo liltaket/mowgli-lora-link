@@ -591,6 +591,7 @@ def _run_base(
         config.modem.baudrate,
         config.modem.reconnect_seconds,
     )
+    modem.allowed_profiles = frozenset(config.radio_allowed_profiles)
     service = BaseService(config, modem, metrics)
     pump = input_pump_factory(config.rtcm_input, stopped, metrics)
     pump.start()
@@ -653,6 +654,7 @@ def _run_robot(config: ServiceConfig, metrics: Metrics, stopped: list[bool]) -> 
         config.modem.baudrate,
         config.modem.reconnect_seconds,
     )
+    modem.allowed_profiles = frozenset(config.radio_allowed_profiles)
     service = RobotService(modem, publisher, metrics)
     try:
         while not stopped[0]:

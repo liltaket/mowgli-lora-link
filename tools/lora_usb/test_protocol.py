@@ -61,6 +61,47 @@ class ProtocolTests(unittest.TestCase):
         )
         self.assertEqual(parse_error(struct.pack(">HhB", 2, -4, 3)), (2, -4, 3))
 
+    def test_radio_config_golden_vector(self):
+        # Mirrors firmware/lora_radio/src/main.cpp radioConfigPayload() for the
+        # default `modem` build (profile 2, +4 dBm, 215 cdBi, no cable loss).
+        golden = bytes.fromhex(
+            "33 d8 db 90"  # 869_850_000 Hz
+            "00 03 d0 90"  # 250_000 Hz
+            "05 05"  # SF5, CR 4/5
+            "00 0c"  # 12 preamble symbols
+            "04 00"  # +4 dBm, reserved
+            "00 d7"  # 215 cdBi
+            "00 00"  # 0 cdB cable loss
+            "01 90"  # 400 cdBm e.r.p.
+        )
+        config = parse_radio_config(golden)
+        self.assertEqual(
+            config,
+            RadioConfig(869_850_000, 250_000, 5, 5, 12, 4, 215, 0, 400),
+        )
+        self.assertEqual(encode_radio_config(config), golden)
+        self.assertEqual(len(golden), RADIO_CONFIG_SIZE)
+
+    def test_radio_config_signed_fields_and_rejections(self):
+        config = RadioConfig(869_850_000, 250_000, 6, 5, 12, -9, -150, 300, -1234)
+        self.assertEqual(parse_radio_config(encode_radio_config(config)), config)
+        with self.assertRaises(ProtocolError):
+            parse_radio_config(b"\0" * 19)
+        with self.assertRaises(ProtocolError):
+            parse_radio_config(b"\0" * 21)
+        bad = bytearray(encode_radio_config(config))
+        bad[13] = 1  # reserved byte must be zero
+        with self.assertRaises(ProtocolError):
+            parse_radio_config(bytes(bad))
+
+    def test_radio_config_request_and_capability_constants(self):
+        self.assertEqual((GET_RADIO_CONFIG, RADIO_CONFIG), (0x05, 0x85))
+        self.assertEqual(CAP_BENCH_PROFILE, 1 << 3)
+        self.assertEqual(CAP_REGULATED_PROFILE, 1 << 4)
+        self.assertEqual(CAP_RADIO_CONFIG, 1 << 5)
+        raw = encode_frame(GET_RADIO_CONFIG, 7, 3)
+        self.assertEqual(decode_frame(raw[:-1]), (GET_RADIO_CONFIG, 7, 3, b""))
+
     def test_client_preserves_event_and_filters_sessions(self):
         class FakeSerial:
             def __init__(self, *a, **k):

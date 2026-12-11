@@ -8,9 +8,11 @@ from .protocol import (
     ERROR,
     GET_DIAGNOSTICS,
     GET_LINK_STATUS,
+    GET_RADIO_CONFIG,
     HELLO,
     INFO,
     LINK_STATUS,
+    RADIO_CONFIG,
     RADIO_RX,
     RADIO_SEND,
     RADIO_TX_RESULT,
@@ -119,6 +121,11 @@ class ModemClient:
         seq = self._next()
         self.serial.write(encode_frame(GET_DIAGNOSTICS, self.session, seq))
         return self._wait_response(DIAGNOSTICS, seq, time.monotonic() + deadline)
+
+    def get_radio_config(self, deadline=2.0):
+        seq = self._next()
+        self.serial.write(encode_frame(GET_RADIO_CONFIG, self.session, seq))
+        return self._wait_response(RADIO_CONFIG, seq, time.monotonic() + deadline)
 
     def close(self):
         self.serial.close()

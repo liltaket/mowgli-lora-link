@@ -20,6 +20,8 @@ from pathlib import Path
 
 from .airtime import (
     FIRMWARE_PHY,
+    FIRMWARE_PHY_RANGE,
+    LEGACY_BENCH_PHY,
     TELEMETRY_AIR_BYTES,
     LoRaPhy,
     rtcm_fragment_sizes,
@@ -339,13 +341,23 @@ class Plan:
 PLANS: tuple[Plan, ...] = (
     Plan(
         "current",
-        "firmware today: 868.3 MHz SF5/BW500, +10 dBm conducted",
-        Emission(868.3e6, FIRMWARE_PHY, 10),
+        "retired profile 1: 868.3 MHz SF5/BW500, +10 dBm conducted",
+        Emission(868.3e6, LEGACY_BENCH_PHY, 10),
     ),
     Plan(
         "current-lab17",
-        "modem_lab_17dbm build: same PHY, +17 dBm conducted",
-        Emission(868.3e6, FIRMWARE_PHY, 17),
+        "retired modem_lab_17dbm build: same PHY, +17 dBm conducted",
+        Emission(868.3e6, LEGACY_BENCH_PHY, 17),
+    ),
+    Plan(
+        "fw-p-sf5",
+        "firmware profile 2 (modem): 869.85 MHz SF5/BW250, +4 dBm conducted",
+        Emission(869.85e6, FIRMWARE_PHY, 4),
+    ),
+    Plan(
+        "fw-p-sf6",
+        "firmware profile 3 (modem_range): 869.85 MHz SF6/BW250, +4 dBm conducted",
+        Emission(869.85e6, FIRMWARE_PHY_RANGE, 4),
     ),
     Plan(
         "p-bw250",

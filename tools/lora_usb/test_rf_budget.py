@@ -10,6 +10,8 @@ from pathlib import Path
 
 from .airtime import (
     FIRMWARE_PHY,
+    FIRMWARE_PHY_RANGE,
+    LEGACY_BENCH_PHY,
     LEGACY_BW250_PHY,
     LoRaPhy,
     application_airtime_s,
@@ -70,16 +72,34 @@ class AirtimeTests(unittest.TestCase):
 
     def test_mixed_bench_uses_the_compiled_firmware_phy(self):
         source = FIRMWARE.read_text()
-        match = re.search(r"FREQ = ([\d.]+)F, BW = ([\d.]+)F;", source)
-        self.assertIsNotNone(match)
-        self.assertEqual(float(match.group(2)) * 1000, FIRMWARE_PHY.bandwidth_hz)
-        self.assertIn("constexpr uint8_t SF = 5, CR = 5", source)
-        self.assertIn("SYNC_WORD_PRIVATE, POWER, 12,", source)
-        self.assertEqual(lora_airtime_s(200), application_airtime_s(200, FIRMWARE_PHY))
-        # BW500 halves the symbol time of the old BW250 estimate exactly.
-        self.assertAlmostEqual(
-            lora_airtime_s(200) * 2, application_airtime_s(200, LEGACY_BW250_PHY)
+        self.assertIn(
+            "constexpr uint32_t FREQ_HZ = 869850000UL, BW_HZ = 250000UL;", source
         )
+        self.assertEqual(250_000, FIRMWARE_PHY.bandwidth_hz)
+        self.assertEqual(250_000, FIRMWARE_PHY_RANGE.bandwidth_hz)
+        self.assertIn("constexpr uint8_t CR = 5;", source)
+        self.assertIn("constexpr uint16_t PREAMBLE_SYMBOLS = 12;", source)
+        # Profile 2 is SF5 and profile 3 is SF6 in the firmware profile table.
+        self.assertRegex(
+            source, r"MOWGLI_LORA_PROFILE_ID == 2\n[^\n]*\nconstexpr uint8_t SF = 5;"
+        )
+        self.assertRegex(
+            source, r"MOWGLI_LORA_PROFILE_ID == 3\n[^\n]*\nconstexpr uint8_t SF = 6;"
+        )
+        self.assertEqual(5, FIRMWARE_PHY.spreading_factor)
+        self.assertEqual(6, FIRMWARE_PHY_RANGE.spreading_factor)
+        self.assertEqual(lora_airtime_s(200), application_airtime_s(200, FIRMWARE_PHY))
+        # The retired BW500 profile halves the symbol time exactly.
+        self.assertAlmostEqual(
+            application_airtime_s(200, LEGACY_BENCH_PHY) * 2,
+            application_airtime_s(200, FIRMWARE_PHY),
+        )
+
+    def test_longest_packet_stays_well_inside_the_tx_watchdog(self):
+        source = FIRMWARE.read_text()
+        watchdog_s = int(re.search(r"TX_WATCHDOG_MS = (\d+);", source).group(1)) / 1000
+        for phy in (FIRMWARE_PHY, FIRMWARE_PHY_RANGE):
+            self.assertLess(phy.time_on_air_s(218), watchdog_s / 10)
 
     def test_fragment_sizes_match_the_real_fragmenter(self):
         for length in (18, 25, 173, 174, 175, 348, 446, 586, 1029):
@@ -108,8 +128,10 @@ class RtcmModelTests(unittest.TestCase):
         messages = [m for m in messages if m.message_type not in (1005, 1230)]
         messages += [RtcmMessage(1005, 25, 10.0), RtcmMessage(1230, 18, 10.0)]
         traffic = rtcm_traffic(messages).merged(telemetry_traffic(2.0))
-        # docs: about 33 % at BW500 and about 66 % at the earlier BW250.
-        self.assertAlmostEqual(traffic.airtime_fraction(FIRMWARE_PHY), 0.33, delta=0.01)
+        # docs: about 33 % at the retired BW500 and about 66 % at BW250.
+        self.assertAlmostEqual(
+            traffic.airtime_fraction(LEGACY_BENCH_PHY), 0.33, delta=0.01
+        )
         self.assertAlmostEqual(
             traffic.airtime_fraction(LEGACY_BW250_PHY), 0.66, delta=0.01
         )
@@ -133,7 +155,15 @@ class RegulatoryArithmeticTests(unittest.TestCase):
 
     def test_500khz_never_fits_the_869_mhz_bands(self):
         for center in (869.525e6, 869.85e6):
-            self.assertEqual(bands_for(Emission(center, FIRMWARE_PHY, 0)), [])
+            self.assertEqual(bands_for(Emission(center, LEGACY_BENCH_PHY, 0)), [])
+
+    def test_firmware_profiles_fit_band_p_at_default_power(self):
+        for key, margin_db in (("fw-p-sf5", 2.9), ("fw-p-sf6", 2.9)):
+            plan = self.plan(key)
+            self.assertIn("P", [b.key for b in bands_for(plan.emission)])
+            self.assertLessEqual(plan.emission.erp_mw, 5.0)
+            # +4 dBm into a 2.15 dBi antenna is about 3 dB below 5 mW e.r.p.
+            self.assertAlmostEqual(6.99 - plan.emission.erp_dbm, margin_db, delta=0.1)
 
     def test_current_live_traffic_exceeds_band_m(self):
         live = next(s for s in RTCM_SCENARIOS if s.key == "live")

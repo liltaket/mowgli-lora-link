@@ -44,6 +44,8 @@ def health_for_role(metrics: Metrics, role: str) -> tuple[bool, dict[str, bool]]
         "modem_handshake_complete": handshake,
         "modem_radio_ready": radio_ready,
     }
+    # Set only when INFO reports a profile outside radio.allowed_profiles.
+    checks["radio_profile_allowed"] = not values.get("modem_profile_blocked", 0)
     if role == "base":
         # A base process without an RTCM source is alive but cannot perform its
         # sole transport job, therefore report degraded rather than healthy.
@@ -75,6 +77,8 @@ def serve_metrics(
                     "role": role,
                     "checks": checks,
                 }
+                if not checks.get("radio_profile_allowed", True):
+                    health["reason"] = "radio_profile_not_allowed"
                 if invocation_id:
                     health["invocation_id"] = invocation_id
                 body = json.dumps(health)

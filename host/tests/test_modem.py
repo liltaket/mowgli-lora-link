@@ -2,7 +2,7 @@ import struct
 import time
 import unittest
 
-from host.mowgli_lora.metrics import Metrics
+from host.mowgli_lora.metrics import Metrics, health_for_role
 from host.mowgli_lora.modem import ModemTransport
 from tools.lora_usb import protocol
 
@@ -26,9 +26,18 @@ class FakeSerial:
 
 
 class ModemTransportTest(unittest.TestCase):
-    def _info(self, session, sequence, boot, *, radio_ready=1):
+    def _info(
+        self, session, sequence, boot, *, radio_ready=1, profile=1, capabilities=15
+    ):
         payload = struct.pack(
-            ">6sI I H B B I", b"ABCDEF", boot, 15, 200, radio_ready, 1, 0
+            ">6sI I H B B I",
+            b"ABCDEF",
+            boot,
+            capabilities,
+            200,
+            radio_ready,
+            profile,
+            0,
         )
         return protocol.encode_frame(protocol.INFO, session, sequence, payload)
 
@@ -529,3 +538,159 @@ class ModemTransportTest(unittest.TestCase):
         self.assertEqual(
             [protocol.GET_DIAGNOSTICS], [frame.msg_type for frame in frames]
         )
+
+    BAND_P_CAPS = 0x37  # opaque, rx metrics, tx result, regulated, radio config
+
+    def _band_p_modem(self, allowed=(2, 3), profile=2):
+        serial = FakeSerial()
+        modem = ModemTransport(
+            "/dev/serial/by-id/test",
+            Metrics(),
+            serial_factory=lambda *_args, **_kwargs: serial,
+            allowed_profiles=allowed,
+        )
+        modem.tick()
+        modem._last_diagnostics = time.monotonic()
+        serial.input.extend(
+            self._info(
+                modem.session, 1, 11, profile=profile, capabilities=self.BAND_P_CAPS
+            )
+        )
+        modem.tick()
+        return serial, modem
+
+    def _radio_config_payload(self, sf=5):
+        return protocol.encode_radio_config(
+            protocol.RadioConfig(869_850_000, 250_000, sf, 5, 12, 4, 215, 0, 400)
+        )
+
+    def test_radio_config_is_fetched_once_after_hello_within_command_window(self):
+        serial, modem = self._band_p_modem()
+        self.assertEqual(2, modem.profile_id)
+        self.assertEqual(self.BAND_P_CAPS, modem.capabilities)
+        # The one-command window is busy until RADIO_CONFIG arrives.
+        self.assertFalse(modem.ready_for_send)
+        sent = protocol.StreamDecoder().feed(bytes(serial.output))
+        self.assertEqual(
+            [protocol.HELLO, protocol.GET_RADIO_CONFIG], [f.msg_type for f in sent]
+        )
+        sequence = next(iter(modem.pending))
+        serial.output.clear()
+        serial.input.extend(
+            protocol.encode_frame(
+                protocol.RADIO_CONFIG,
+                modem.session,
+                sequence,
+                self._radio_config_payload(),
+            )
+        )
+        modem.tick()
+        self.assertTrue(modem.ready_for_send)
+        self.assertEqual(400, modem.radio_config.erp_cdbm)
+        snapshot = modem.metrics.snapshot()
+        self.assertEqual(2, snapshot["modem_profile_id"])
+        self.assertEqual(869_850_000, snapshot["radio_frequency_hz"])
+        self.assertEqual(400, snapshot["radio_erp_cdbm"])
+        self.assertEqual(0, snapshot["modem_profile_blocked"])
+        # Not requested again within the session.
+        modem._last_diagnostics = time.monotonic()
+        modem.tick()
+        self.assertNotIn(
+            protocol.GET_RADIO_CONFIG,
+            [f.msg_type for f in protocol.StreamDecoder().feed(bytes(serial.output))],
+        )
+
+    def test_radio_config_not_requested_without_capability_bit(self):
+        serial = FakeSerial()
+        modem = ModemTransport(
+            "/dev/serial/by-id/test",
+            Metrics(),
+            serial_factory=lambda *_args, **_kwargs: serial,
+        )
+        modem.tick()
+        modem._last_diagnostics = time.monotonic()
+        serial.input.extend(self._info(modem.session, 1, 11, capabilities=15))
+        modem.tick()
+        self.assertFalse(modem.pending)
+        self.assertIsNone(modem.radio_config)
+        self.assertEqual(1, modem.profile_id)
+        self.assertTrue(modem.ready_for_send)
+
+    def test_radio_config_error_timeout_and_garbage_do_not_wedge_session(self):
+        serial, modem = self._band_p_modem()
+        sequence = next(iter(modem.pending))
+        serial.input.extend(
+            protocol.encode_frame(
+                protocol.RADIO_CONFIG, modem.session, sequence, b"short"
+            )
+        )
+        modem.tick()
+        self.assertEqual(1, modem.metrics.snapshot()["radio_config_decode_failures"])
+        self.assertIsNone(modem.radio_config)
+        self.assertTrue(modem.ready_for_send)
+        # An unsolicited RADIO_CONFIG is ignored.
+        serial.input.extend(
+            protocol.encode_frame(
+                protocol.RADIO_CONFIG, modem.session, 99, self._radio_config_payload()
+            )
+        )
+        modem.tick()
+        self.assertEqual(1, modem.metrics.snapshot()["usb_unexpected_radio_config"])
+        # A timed-out request releases the window.
+        serial, modem = self._band_p_modem()
+        sequence = next(iter(modem.pending))
+        modem.pending[sequence] = (protocol.GET_RADIO_CONFIG, time.monotonic() - 10)
+        modem.tick()
+        self.assertFalse(modem.pending)
+        self.assertEqual(1, modem.metrics.snapshot()["radio_config_timeouts"])
+        self.assertTrue(modem.ready_for_send)
+
+    def test_radio_config_is_refetched_after_fresh_session(self):
+        serial, modem = self._band_p_modem()
+        modem._restart_host_session("test")
+        self.assertIsNone(modem.profile_id)
+        self.assertIsNone(modem.radio_config)
+        hello = next(iter(modem.pending))
+        serial.input.extend(
+            self._info(
+                modem.session, hello, 11, profile=3, capabilities=self.BAND_P_CAPS
+            )
+        )
+        modem.tick()
+        self.assertEqual(3, modem.profile_id)
+        self.assertEqual(
+            [protocol.GET_RADIO_CONFIG], [typ for typ, _ in modem.pending.values()]
+        )
+
+    def test_disallowed_profile_blocks_sends_and_flags_health(self):
+        serial, modem = self._band_p_modem(allowed=(2, 3), profile=1)
+        sequence = next(iter(modem.pending))
+        modem.pending.clear()  # drop the (unneeded) RADIO_CONFIG request
+        self.assertFalse(modem.profile_allowed)
+        self.assertFalse(modem.ready_for_send)
+        serial.output.clear()
+        self.assertIsNone(modem.send_air(b"rtcm"))
+        self.assertEqual(b"", bytes(serial.output))
+        snapshot = modem.metrics.snapshot()
+        self.assertEqual(1, snapshot["modem_profile_blocked"])
+        self.assertEqual(1, snapshot["radio_profile_not_allowed"])
+        self.assertEqual(1, snapshot["radio_send_blocked_profile_not_allowed"])
+        healthy, checks = health_for_role(modem.metrics, "robot")
+        self.assertFalse(healthy)
+        self.assertFalse(checks["radio_profile_allowed"])
+        self.assertIsNotNone(sequence)
+
+    def test_allowed_profile_and_unguarded_transport_send(self):
+        _, modem = self._band_p_modem(allowed=(3,), profile=3)
+        modem.pending.clear()
+        self.assertTrue(modem.ready_for_send)
+        _, modem = self._band_p_modem(allowed=None, profile=1)
+        modem.pending.clear()
+        self.assertTrue(modem.ready_for_send)
+
+    def test_blocked_state_clears_on_disconnect(self):
+        _, modem = self._band_p_modem(allowed=(2,), profile=3)
+        self.assertEqual(1, modem.metrics.snapshot()["modem_profile_blocked"])
+        modem._disconnect()
+        self.assertEqual(0, modem.metrics.snapshot()["modem_profile_blocked"])
+        self.assertEqual(0, modem.metrics.snapshot()["modem_profile_id"])
