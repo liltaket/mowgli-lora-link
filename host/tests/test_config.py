@@ -202,6 +202,35 @@ rtcm:
                 ):
                     self._load_text(directory, prefix + extra)
 
+    def test_robot_epoch_gate_is_on_unless_switched_off(self):
+        robot = (
+            "role: robot\nmodem: {device: /dev/serial/by-id/usb-test}\n"
+            "rtcm:\n  output: {type: tcp, bind: 127.0.0.1, port: 2233}\n"
+        )
+        base = (
+            "role: base\nmodem: {device: /dev/serial/by-id/usb-test}\n"
+            "rtcm:\n  input: {type: stdin}\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertTrue(self._load_text(directory, robot).epoch_gate)
+            for text, expected in (
+                ("  epoch_gate: {enabled: false}\n", False),
+                ("  epoch_gate: {enabled: true}\n", True),
+                ("  epoch_gate: {}\n", True),
+            ):
+                with self.subTest(text=text):
+                    config = self._load_text(directory, robot + text)
+                    self.assertIs(expected, config.epoch_gate)
+            for text, error in (
+                ("  epoch_gate: {enabled: 'no'}\n", TypeError),
+                ("  epoch_gate: {enable: false}\n", ValueError),
+                ("  epoch_gate: false\n", TypeError),
+            ):
+                with self.subTest(text=text), self.assertRaises(error):
+                    self._load_text(directory, robot + text)
+            with self.assertRaisesRegex(ValueError, "robot setting"):
+                self._load_text(directory, base + "  epoch_gate: {enabled: true}\n")
+
 
 class FilterConfigValidationTest(unittest.TestCase):
     def _load(self, directory, text):

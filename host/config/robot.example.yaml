@@ -16,6 +16,13 @@ rtcm:
     type: tcp
     bind: 127.0.0.1
     port: 2233
+  # Forward MSM observations only as complete epochs. An epoch with a
+  # constellation lost on air is dropped whole: a partial epoch can cause a
+  # wrong RTK fix, a lost epoch costs little. Each MSM waits for the rest of
+  # its epoch (a few hundred ms on air). Switch off only to compare; see
+  # "Robot epoch gate" in host/README.md.
+  epoch_gate:
+    enabled: true
 metrics:
   bind: 127.0.0.1
   port: 9609

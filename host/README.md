@@ -3,7 +3,8 @@
 This package bridges validated RTCM3 bytes through the existing USB/LoRa
 modem. It has two roles, selected only by configuration: `base` reads an RTCM3
 byte stream and transmits application fragments; `robot` validates/reassembles
-them and publishes complete frames to a TCP server. An optional ROS 2 adapter
+them and publishes complete frames to a TCP server, MSM observations only as
+[complete epochs](#robot-epoch-gate). An optional ROS 2 adapter
 publishes that TCP stream to MowgliNext's verified Universal GNSS ingress.
 Optional [authenticated high-level commands and telemetry](#authenticated-high-level-commands-and-telemetry)
 are off by default. Nothing here is a safety stop.
@@ -184,9 +185,10 @@ CRC. A frame is rewritten only when something is removed from it, the header
 is preserved, and every kept value is copied bit for bit. Other MSM levels
 pass unchanged (`rtcm_filter_unshaped_frames`).
 
-The rover and the robot's uplink window need to know when an epoch is
-complete. If any filter setting, the preset alone included, drops the MSM that
-ends the receiver's epoch (multiple-message bit clear; often BeiDou, sent
+The rover, the robot's uplink window and the robot's
+[epoch gate](#robot-epoch-gate) need to know when an epoch is complete. If
+any filter setting, the preset alone included, drops the MSM that ends the
+receiver's epoch (multiple-message bit clear; often BeiDou, sent
 last, or an MSM7 or QZSS MSM after the MSM4s), the base clears that bit on the
 last MSM it kept for the epoch, provided that frame is still waiting in the queue. That
 costs nothing on air, and with a typical receiver's order (GPS, GLONASS,
@@ -218,6 +220,89 @@ The report gives the RTCM rate before and after, and the airtime for the plan.
 There are no plans for SF7/SF8 or band O: multiply the rate by
 `epoch_interval_s` and compare the bytes per epoch with the diets in
 [the range options study](../docs/research/RANGE_OPTIONS.md#what-the-corrections-weigh).
+
+## Robot epoch gate
+
+The robot publishes MSM observations only as complete epochs, on every output
+(the TCP server and so the ROS adapter). It is on by default; to switch it
+off:
+
+```yaml
+rtcm:
+  epoch_gate:
+    enabled: false
+```
+
+Each RTCM frame crosses the radio as its own message, so a loss removes one
+constellation from an epoch. In the
+[RTK simulation](../docs/research/RTK_CORRECTION_SIM.md#lost-constellation-packets)
+such partial epochs were the one harmful kind of loss: at 2.8 km with 5 s
+epochs, losing each constellation's packet with 30 % probability lowered the
+fix rate to 83.8 % and gave 1.5 % wrong single-epoch fixes, while dropping
+every incomplete epoch (66 % of epochs) kept 98.9 % fix and gave no wrong fix.
+Blade-on mowing runs on RTK Fixed, so a wrong fix is worse than a lost epoch.
+
+- **Holding.** MSMs are held per epoch (station ID and GPS time of day). The
+  MSM with the multiple-message bit clear, the end mark, releases the held
+  frames together, in arrival order, if the epoch is complete; otherwise all
+  of them are dropped. Other messages (1005, 1006, 1033, 1230, ...) and MSMs
+  whose header cannot be parsed pass at once and are never held.
+- **Incomplete** means: an MSM of another epoch arrived before the end mark
+  (`next_epoch`); no end mark before the oldest held frame is 1 s old from its
+  source time, the link's `RTCM_TRANSPORT_TTL_MS` (`timeout`, or `stale` when
+  the end mark comes too late); a hole in the base's message IDs between the
+  epoch's first MSM and its end mark (`gap`); an expected constellation has no
+  MSM with satellites (`missing_constellation`); or a loss just before the
+  epoch cannot be ruled out because no whole epoch has been seen since the
+  robot started (`startup`). An MSM of an epoch already released or dropped is
+  dropped too.
+- **Message IDs.** The base numbers every message it transmits, RTCM and
+  commands, so a frame lost on air leaves a hole in the IDs the robot
+  receives. A hole inside an epoch drops it without any history. A hole just
+  before an epoch is ambiguous, and the expected constellations decide.
+- **Expected constellations.** A constellation is expected as soon as an MSM
+  with satellites arrives for it; empty MSMs (the base's end mark) do not
+  count. It stops being expected after it is missing from 5 consecutive
+  gap-free epochs, that is with the end mark received and no hole in the IDs
+  from the frame before the epoch through its end mark. Loss on air always
+  leaves a hole, so it never removes a constellation, at any loss rate. When
+  the base stops sending one (a configuration change, or the receiver lost
+  it), four epochs are dropped (4 s at 1 Hz, 20 s at a 5 s interval) and the
+  fifth goes out without it. Frames the base itself drops before numbering
+  them (a stale or full queue) leave no hole: if they hit one constellation
+  independently 30 % of the time, five misses in a row happen in about
+  0.24 % of gap-free epochs, and the constellation is expected again from its
+  next MSM. A constellation the base sends in some epochs only makes the gate
+  drop the epochs without it.
+- **Latency and freshness.** Every MSM except the end mark waits for the rest
+  of its epoch: the epoch's time on air, a few hundred milliseconds. The
+  receiver derives the correction age from the epoch time, so the age it
+  reports includes the hold. No frame is released 1 s or more after its source
+  time, the limit the link already applies; such an epoch is dropped whole.
+- **Uplink window.** The robot's uplink window still sees each frame when it
+  completes on air, whether the gate releases its epoch or not.
+
+The base keeps each epoch's end mark when its filter drops the MSM that
+carried it (see [the base filter](#thinning-for-lower-capacity-radio-profiles)).
+A source that never clears the bit gets no MSM through the gate; after 20
+dropped epochs in a row `/healthz` carries a `rtcm_epoch_gate_blocking`
+warning naming the reasons (the status stays `ok`).
+
+Metrics: `rtcm_epoch_gate_enabled`, `rtcm_epoch_gate_epochs_released`,
+`rtcm_epoch_gate_frames_released`, `rtcm_epoch_gate_epochs_dropped`,
+`rtcm_epoch_gate_epochs_dropped_{next_epoch,timeout,stale,gap,missing_constellation,startup}`,
+`rtcm_epoch_gate_frames_dropped`, `rtcm_epoch_gate_frames_late`,
+`rtcm_epoch_gate_frames_unparsed`, `rtcm_epoch_gate_hold_ms_total` (divided by
+the released epochs, the mean hold of an epoch's first MSM),
+`rtcm_epoch_gate_hold_last_ms`, `rtcm_epoch_gate_hold_max_ms`,
+`rtcm_epoch_gate_constellations_added` and `_removed`, and the gauges
+`rtcm_epoch_gate_held_frames` and `rtcm_epoch_gate_expected_constellations`.
+`/healthz` shows `rtcm_epoch_gate` with the expected constellations.
+`rtcm_frames_completed` counts every reassembled frame; `rtcm_frames_delivered`
+and `rtcm_output_bytes` count what reached the output.
+
+The soak and the service bench below measure the link itself and run the robot
+without the gate. No GNSS receiver has received the gated stream yet.
 
 ## Soak test (two modems on one host)
 

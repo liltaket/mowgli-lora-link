@@ -30,6 +30,7 @@ from .control_api import (
     is_loopback_bind,
     load_or_create_api_token,
 )
+from .epoch_gate import EpochGate
 from .metrics import Metrics, serve_metrics
 from .modem import ModemTransport
 from .rtcm import RtcmFrame, RtcmStreamParser
@@ -420,16 +421,27 @@ class TcpRtcmOutput:
 
 
 class RobotService:
+    """Reassemble RTCM from the radio and publish it to the output.
+
+    With ``epoch_gate`` every output sees only complete MSM epochs (see
+    :mod:`.epoch_gate`); without it each frame is published as it completes.
+    The uplink window always sees every completed frame on arrival, because it
+    tracks the base's bursts on air, not what reaches the receiver.
+    """
+
     def __init__(
         self,
         transport: ModemTransport,
         output: TcpRtcmOutput,
         metrics: Metrics,
         control=None,
+        epoch_gate: EpochGate | None = None,
     ) -> None:
         self.transport, self.output, self.metrics = transport, output, metrics
         self.control = control
+        self.epoch_gate = epoch_gate
         self.reassembler = application.Reassembler()
+        metrics.set("rtcm_epoch_gate_enabled", int(epoch_gate is not None))
 
     def step(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
@@ -446,6 +458,8 @@ class RobotService:
                 self.metrics.add("application_decode_failures")
                 continue
             if frame.typ != application.RTCM_FRAGMENT:
+                if self.epoch_gate is not None:
+                    self.epoch_gate.note_frame(frame.sender_session, frame.message_id)
                 if self.control is None or not self.control.on_frame(frame, now):
                     self.metrics.add("application_non_rtcm_frames")
                 continue
@@ -457,17 +471,33 @@ class RobotService:
                 continue
             if raw is not None:
                 self.metrics.add("rtcm_frames_completed")
-                self.metrics.add("rtcm_frames_delivered")
-                self.metrics.add("rtcm_output_bytes", len(raw))
-                self.metrics.add("rtcm_tcp_clients_delivered", self.output.publish(raw))
+                if self.epoch_gate is None:
+                    released = [raw]
+                else:
+                    released = self.epoch_gate.push(
+                        raw,
+                        now,
+                        source_age_ms=frame.source_age_ms,
+                        session=frame.sender_session,
+                        message_id=frame.message_id,
+                    )
+                for item in released:
+                    self._deliver(item)
                 if self.control is not None:
                     self.control.on_rtcm_frame(raw, now)
         self.reassembler.expire(now)
+        if self.epoch_gate is not None:
+            self.epoch_gate.poll(now)
         self.output.flush()
         self.metrics.set("rtcm_reassembly_timeouts", self.reassembler.timeout_count)
         self.metrics.set("rtcm_reassembly_conflicts", self.reassembler.conflict_count)
         if self.control is not None:
             self.control.poll(now)
+
+    def _deliver(self, raw: bytes) -> None:
+        self.metrics.add("rtcm_frames_delivered")
+        self.metrics.add("rtcm_output_bytes", len(raw))
+        self.metrics.add("rtcm_tcp_clients_delivered", self.output.publish(raw))
 
 
 @dataclass
@@ -848,7 +878,17 @@ def _run_robot(config: ServiceConfig, metrics: Metrics, stopped: list[bool]) -> 
     )
     modem.allowed_profiles = frozenset(config.radio_allowed_profiles)
     control, local, context = _robot_control(config, modem, metrics)
-    service = RobotService(modem, publisher, metrics, control=control)
+    epoch_gate = None
+    if config.epoch_gate:
+        epoch_gate = EpochGate(metrics)
+    else:
+        LOG.warning(
+            "rtcm.epoch_gate disabled: epochs with missing constellations "
+            "reach the GNSS receiver"
+        )
+    service = RobotService(
+        modem, publisher, metrics, control=control, epoch_gate=epoch_gate
+    )
     try:
         while not stopped[0]:
             service.step()

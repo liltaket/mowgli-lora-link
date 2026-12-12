@@ -18,6 +18,13 @@ The robot-side service must publish validated, complete RTCM3 frames to:
 | QoS | reliable, keep-last 50 |
 | Message fields | `stamp`, `message_type`, `data` |
 
+By default the robot service publishes MSM observations only as complete
+epochs: an epoch with a constellation missing is dropped whole, because a
+partial epoch can cause a wrong RTK fix (see
+[the robot epoch gate](../host/README.md#robot-epoch-gate)). Other RTCM
+messages pass unchanged. Every consumer of the TCP output, the ROS adapter
+included, gets the same gated stream.
+
 Mowgli's GPS launcher remaps Universal GNSS `receiver_node` topic `rtcm` to
 this internal name. The receiver node writes `message.data` byte-for-byte to
 the configured GNSS transport.
@@ -162,7 +169,8 @@ updates.
   - Leave these as they are. Lowering them hurts; raising them gains nothing
     for 2–5 s intervals.
 - **Content.**
-  - Complete epochs, with one MSM type per constellation.
+  - Complete epochs, with one MSM type per constellation. The robot service
+    drops incomplete ones before they reach the receiver.
   - 1005/1006 with the same station ID (every 10–20 s is enough).
   - 1230 or 1033 if GLONASS is sent.
   - Universal GNSS's correction monitor counts a station position once seen
@@ -181,12 +189,18 @@ updates.
   `host/mowgli_lora/service.py` and `mowgli_ros.py`).
 - **Reassembly.** A fragmented frame must reassemble within 0.6 s
   (`REASSEMBLY_TIMEOUT_S`).
+- **Epoch gate.** An epoch's MSMs wait for its last one. The whole epoch must
+  arrive before its oldest MSM is 1 s old from its source time, or it is
+  dropped. The wait adds the epoch's time on air, a few hundred milliseconds,
+  to the age of all but the last MSM; the receiver's reported correction age
+  includes it.
 - **Effect on the profiles.**
   - Band O at SF5/BW125 sends a capped epoch in about 0.4 s, with one
     fragment per frame, so it fits.
   - The slow band P profiles (SF7/SF8 at BW125) take 1–2.5 s per epoch
-    burst. Their later frames would be dropped as stale, so those profiles
-    need a longer, profile-dependent age limit.
+    burst. Their later frames would be dropped as stale, and with the epoch
+    gate their whole epochs, so those profiles need a longer,
+    profile-dependent age limit.
 
 ## Hardware proof still required
 

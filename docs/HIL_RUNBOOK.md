@@ -167,7 +167,8 @@ mowgli-lora-robot --config /etc/mowgli-lora/robot.yaml &
 sleep 60
 curl -s http://127.0.0.1:9608/healthz
 curl -s http://127.0.0.1:9608/metrics | grep -E 'rtcm_filter|rtcm_epoch|lora_application'
-curl -s http://127.0.0.1:9609/metrics | grep -E 'rtcm_frames_delivered|reassembly'
+curl -s http://127.0.0.1:9609/metrics | grep -E 'rtcm_frames_delivered|reassembly|rtcm_epoch_gate'
+curl -s http://127.0.0.1:9609/healthz
 ```
 
 Expected: `/healthz` shows `"status": "ok"` and a `rtcm_filter` object with
@@ -175,13 +176,19 @@ Expected: `/healthz` shows `"status": "ok"` and a `rtcm_filter` object with
 `/metrics`: `rtcm_filter_dropped_type_1019` (and the other ephemerides) growing,
 `rtcm_filter_forwarded_bytes_per_second` about 1,000 (MSM4 four
 constellations), `rtcm_epoch_bursts` rising once per epoch and
-`rtcm_epoch_burst_last_duration_ms` small.
+`rtcm_epoch_burst_last_duration_ms` small. On the robot,
+`rtcm_epoch_gate_epochs_released` rises once per epoch,
+`rtcm_epoch_gate_expected_constellations` is 4, `rtcm_epoch_gate_epochs_dropped`
+stays near zero on a bench link, and its `/healthz` has no
+`rtcm_epoch_gate_blocking` warning.
 
 Pass: status ok, forwarded rate within 15 % of the step 5 prediction, no
 reassembly timeouts at the robot. If a `rtcm_filter_msm7_fallback` warning
 shows, the receiver has no MSM4 for that constellation: record it and either
 reconfigure the receiver or accept the higher occupancy deliberately.
-Record: forwarded bytes/s, burst duration (last and max), any warning.
+Record: forwarded bytes/s, burst duration (last and max), the robot's
+released and dropped epochs by reason and `rtcm_epoch_gate_hold_max_ms`, any
+warning.
 
 ## 7. Soak: 1 hour, then 24 hours
 

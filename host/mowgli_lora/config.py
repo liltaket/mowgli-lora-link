@@ -59,6 +59,8 @@ class ServiceConfig:
     api_allow_non_loopback: bool = False
     #: Bearer token file for POST /v1/robot/commands (base, commands enabled).
     api_token_file: str = DEFAULT_API_TOKEN_FILE
+    #: Robot: forward MSM observations only as complete epochs.
+    epoch_gate: bool = True
 
 
 def _mapping(value: object, name: str) -> dict[str, Any]:
@@ -317,6 +319,21 @@ def _bool(value: object, name: str) -> bool:
     return value
 
 
+def _epoch_gate(role: str, rtcm: dict[str, Any]) -> bool:
+    """``rtcm.epoch_gate.enabled``; on unless switched off (robot only)."""
+    if "epoch_gate" not in rtcm:
+        return True
+    if role != "robot":
+        raise ValueError("rtcm.epoch_gate is a robot setting")
+    raw = rtcm["epoch_gate"]
+    # Not ``or {}``: a bare ``epoch_gate: false`` must fail, not mean "on".
+    gate = {} if raw is None else _mapping(raw, "rtcm.epoch_gate")
+    unknown = set(gate) - {"enabled"}
+    if unknown:
+        raise ValueError(f"unknown rtcm.epoch_gate keys: {sorted(map(str, unknown))}")
+    return _bool(gate.get("enabled", True), "rtcm.epoch_gate.enabled")
+
+
 def _absolute_path(value: object, name: str) -> str:
     if not isinstance(value, str) or not value.startswith("/"):
         raise ValueError(f"{name} must be an absolute path")
@@ -404,6 +421,7 @@ def load(path: str | Path) -> ServiceConfig:
     if role != "base" and "filter" in rtcm:
         raise ValueError("rtcm.filter is a base setting")
     rtcm_filter = _filter_config(rtcm) if role == "base" else FilterConfig()
+    epoch_gate = _epoch_gate(role, rtcm)
     api = _mapping(data.get("api") or {}, "api")
     if api and role != "base":
         raise ValueError("api is a base setting")
@@ -435,4 +453,5 @@ def load(path: str | Path) -> ServiceConfig:
         control_socket=control_socket,
         api_allow_non_loopback=api_allow_non_loopback,
         api_token_file=api_token_file,
+        epoch_gate=epoch_gate,
     )
