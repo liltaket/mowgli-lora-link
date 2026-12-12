@@ -71,7 +71,7 @@ class BaseService:
         for frame in frames:
             self.metrics.add("rtcm_frames_ingested")
             self.metrics.add(f"rtcm_type_{frame.message_type}")
-            admitted = self.ingress.admit(frame)
+            admitted = self.ingress.admit(frame, self.queue)
             if admitted is None:
                 continue
             self.queue.append(admitted)

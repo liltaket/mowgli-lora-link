@@ -348,6 +348,72 @@ class IngressThinningTest(unittest.TestCase):
         self.assertEqual([2], detail["signals"]["GPS"])
         self.assertEqual(2, detail["max_satellites"]["Galileo"])
 
+    def test_a_queued_frame_carries_the_end_mark_instead(self):
+        metrics = Metrics()
+        processor = IngressProcessor(
+            msm4(constellations=frozenset({"GPS", "Galileo"})), metrics
+        )
+        queued = []
+        frames = burst(START)
+        for frame in frames:
+            if (out := processor.admit(frame, queued)) is not None:
+                queued.append(out)
+        self.assertEqual([1074, 1094], types_of(queued))
+        self.assertIs(frames[0], queued[0])
+        self.assertEqual(0, msm_multiple_message_bit(queued[1].raw))
+        galileo = decode_msm(frames[2].raw)
+        self.assertEqual(1, galileo["header"].pop("multiple_message"))
+        closed = decode_msm(queued[1].raw)
+        self.assertEqual(0, closed["header"].pop("multiple_message"))
+        self.assertEqual(galileo, closed)
+        tracker = EpochTracker()
+        bursts = [b for f in queued for b in tracker.observe(f)]
+        self.assertEqual(["mmb"], [b.closed_by for b in bursts])
+        values = metrics.snapshot()
+        self.assertEqual(1, values["rtcm_filter_epoch_end_bits_cleared"])
+        self.assertNotIn("rtcm_filter_epoch_end_frames", values)
+        self.assertEqual(2, values["rtcm_filter_dropped_constellation"])
+        self.assertEqual(2, values["rtcm_filter_forwarded_frames"])
+        self.assertEqual(2, processor.forwarded_frames)
+
+    def test_an_empty_msm_ends_the_epoch_once_the_frame_has_left(self):
+        metrics = Metrics()
+        processor = IngressProcessor(
+            msm4(constellations=frozenset({"GPS", "Galileo"})), metrics
+        )
+        queued, sent = [], []
+        for frame in burst(START):
+            out = processor.admit(frame, queued)
+            if out is not None:
+                queued.append(out)
+            if out is not None and out.message_type == 1094:
+                sent.append(queued.pop())
+        mark = queued.pop()
+        self.assertEqual([1074], types_of(queued))
+        self.assertEqual(1, msm_multiple_message_bit(sent[0].raw))
+        self.assertEqual([], decode_msm(mark.raw)["satellites"])
+        self.assertEqual(0, msm_multiple_message_bit(mark.raw))
+        values = metrics.snapshot()
+        self.assertEqual(1, values["rtcm_filter_epoch_end_frames"])
+        self.assertNotIn("rtcm_filter_epoch_end_bits_cleared", values)
+
+    def test_base_service_ends_the_epoch_on_a_queued_frame(self):
+        class Transport:
+            session = 1
+            connected = False
+            ready_for_send = False
+
+        config = ServiceConfig(
+            "base",
+            ModemConfig("/dev/serial/by-id/x"),
+            rtcm_filter=msm4(constellations=frozenset({"GPS", "Galileo"})),
+        )
+        base = BaseService(config, Transport(), Metrics())
+        raw = b"".join(frame.raw for frame in burst(START))
+        self.assertEqual(4, base.ingest(raw, now=1.0))
+        self.assertEqual([1074, 1094], types_of(base.queue))
+        self.assertEqual([1, 0], [msm_multiple_message_bit(f.raw) for f in base.queue])
+
     def test_base_service_queues_the_rewritten_frames(self):
         class Transport:
             session = 1

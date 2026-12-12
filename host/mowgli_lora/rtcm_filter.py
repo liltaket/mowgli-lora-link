@@ -19,9 +19,11 @@ A preset can be thinned further, for radio profiles with less capacity:
 - ``constellations`` drops the MSMs of every other constellation.
 - ``signals`` and ``max_satellites`` re-encode MSM4 and MSM7 (:mod:`.msm`).
 
-A forwarded frame is the original object, byte for byte, with two exceptions:
-``signals`` or ``max_satellites`` removed something from it, or it is the empty
-MSM that replaces a dropped one which ended its epoch.
+A forwarded frame is the original object, byte for byte, with three
+exceptions: ``signals`` or ``max_satellites`` removed something from it; it is
+the empty MSM that replaces a dropped one which ended its epoch; or, while it
+still waits in the base queue, its multiple-message bit was cleared so that it
+ends the epoch instead of that empty MSM.
 
 See docs/RF_COMPLIANCE_ASSESSMENT.md for the airtime the preset saves.
 """
@@ -30,11 +32,17 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, MutableSequence
 from dataclasses import dataclass, field, replace
 
 from .metrics import Metrics
-from .msm import empty_msm, encode_msm, parse_msm, reduce_msm
+from .msm import (
+    empty_msm,
+    encode_msm,
+    parse_msm,
+    reduce_msm,
+    with_multiple_message,
+)
 from .rtcm import (
     EpochBurst,
     EpochTracker,
@@ -138,7 +146,8 @@ class Decision:
     #: limited), ``standby`` (MSM7 while its MSM4 is live), ``constellation``
     #: (not in ``constellations``), ``decimated`` (epoch off the grid),
     #: ``empty`` (no wanted signal observed) or ``epoch_end`` (an empty MSM is
-    #: forwarded in place of a dropped one that ended its epoch).
+    #: forwarded in place of a dropped one that ended its epoch, unless
+    #: :meth:`IngressProcessor.admit` can end the epoch on ``closes``).
     reason: str
     #: The frame to send when ``forward``: the source frame or a rewritten one.
     frame: RtcmFrame | None = None
@@ -149,6 +158,12 @@ class Decision:
     unshaped: bool = False
     #: True on the first frame of each epoch dropped by ``epoch_interval_s``.
     new_decimated_epoch: bool = False
+    #: On ``epoch_end``: the frame forwarded earlier in the epoch with its
+    #: multiple-message bit set.  If it is still queued, clearing that bit
+    #: ends the epoch without another packet on air.
+    closes: RtcmFrame | None = None
+    #: On ``epoch_end``: why the source frame itself was dropped.
+    dropped_as: str = ""
 
 
 class RtcmFilter:
@@ -169,6 +184,7 @@ class RtcmFilter:
         #: epoch forwarded so far without its end mark.
         self._decimated_epoch: tuple[int, int] | None = None
         self._open_epoch: tuple[int, int] | None = None
+        self._open_frame: RtcmFrame | None = None
 
     def _interval_ok(self, message_type: int, now: float, interval: float) -> bool:
         last = self._last_forwarded.get(message_type)
@@ -274,14 +290,25 @@ class RtcmFilter:
         rover, and the robot's uplink window, waiting for an epoch that does
         not end.  If an earlier MSM of the same epoch went out with the bit
         set, an MSM without satellites goes out instead, header unchanged.
+        The decision names that earlier frame so a caller that still holds
+        it can clear its bit instead.
         """
         epoch = (header.station_id, gps_time_of_day_ms(header))
         if decision.forward:
-            self._open_epoch = epoch if header.multiple_message else None
+            is_open = header.multiple_message
+            self._open_epoch = epoch if is_open else None
+            self._open_frame = decision.frame if is_open else None
         elif not header.multiple_message and epoch == self._open_epoch:
-            self._open_epoch = None
+            closes, self._open_epoch, self._open_frame = self._open_frame, None, None
             mark = replace(frame, raw=empty_msm(frame.raw))
-            return replace(decision, forward=True, reason="epoch_end", frame=mark)
+            return replace(
+                decision,
+                forward=True,
+                reason="epoch_end",
+                frame=mark,
+                closes=closes,
+                dropped_as=decision.reason,
+            )
         return decision
 
     def fallback_constellations(self, now: float) -> list[str]:
@@ -294,7 +321,10 @@ class RtcmFilter:
         )
 
     def apply(self, frames: list[RtcmFrame]) -> list[RtcmFrame]:
-        """Filter a whole stream (used by offline tools)."""
+        """Filter a whole stream (used by offline tools).
+
+        Every end mark is sent as an empty MSM, the most a live base sends.
+        """
         return [d.frame for d in map(self.decide, frames) if d.forward]
 
 
@@ -351,10 +381,15 @@ class IngressProcessor:
         self._last_msm_at: float | None = None
         self._last_observation_at: float | None = None
 
-    def admit(self, frame: RtcmFrame) -> RtcmFrame | None:
+    def admit(
+        self, frame: RtcmFrame, queued: MutableSequence[RtcmFrame] | None = None
+    ) -> RtcmFrame | None:
         """Observe one source frame; return the frame to forward, or ``None``.
 
         The returned frame is ``frame`` itself unless the filter rewrote it.
+        ``queued`` holds frames returned earlier and not yet sent.  When the
+        frame that should carry an epoch's end mark is still among them, its
+        multiple-message bit is cleared in place and nothing extra is sent.
         """
         now = frame.received_at
         for burst in self.epochs.observe(frame):
@@ -380,6 +415,8 @@ class IngressProcessor:
                 self._first_msm_at = now
             self._last_msm_at = now
         decision = self.filter.decide(frame)
+        if decision.closes is not None and queued is not None:
+            decision = self._close_in_queue(decision, queued)
         kind = "forwarded" if decision.forward else "dropped"
         self.metrics.add(f"rtcm_filter_{kind}_type_{frame.message_type}")
         self.metrics.add(f"rtcm_filter_{kind}_frames")
@@ -397,6 +434,25 @@ class IngressProcessor:
         self._record_thinning(frame, decision)
         self._publish_state(now)
         return decision.frame if decision.forward else None
+
+    def _close_in_queue(
+        self, decision: Decision, queued: MutableSequence[RtcmFrame]
+    ) -> Decision:
+        for index in range(len(queued) - 1, -1, -1):
+            if queued[index] is decision.closes:
+                queued[index] = replace(
+                    decision.closes,
+                    raw=with_multiple_message(decision.closes.raw, False),
+                )
+                self.metrics.add("rtcm_filter_epoch_end_bits_cleared")
+                return replace(
+                    decision,
+                    forward=False,
+                    reason=decision.dropped_as,
+                    frame=None,
+                    closes=None,
+                )
+        return decision
 
     def _record_thinning(self, frame: RtcmFrame, decision: Decision) -> None:
         if decision.new_decimated_epoch:

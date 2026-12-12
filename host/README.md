@@ -184,15 +184,20 @@ pass unchanged (`rtcm_filter_unshaped_frames`).
 
 The rover and the robot's uplink window need to know when an epoch is
 complete. If the dropped MSM is the one that ends the receiver's epoch
-(multiple-message bit clear; often BeiDou, sent last), an MSM with no
-satellites is sent in its place: 28 bytes, one more short packet per epoch,
-about 23 ms at SF5/BW250, or roughly a fifth on top of a GPS + Galileo diet.
-pyrtcm parses such a message and RTKLIB's decoder source accepts it; no GNSS
-receiver has been tested with it, or with re-encoded frames.
+(multiple-message bit clear; often BeiDou, sent last), the base clears that
+bit on the last MSM it kept for the epoch, provided that frame is still
+waiting in the queue. That costs nothing on air, and with a typical
+receiver's order (GPS, GLONASS, Galileo, BeiDou) and a GPS + Galileo diet the
+Galileo frame is still queued behind GPS. Otherwise an MSM with no satellites
+is sent in its place: 28 bytes, one more short packet per epoch, about 23 ms
+at SF5/BW250, or roughly a fifth on top of a GPS + Galileo diet. The offline
+sizing below always counts that empty MSM, so it is an upper bound. pyrtcm
+parses both and RTKLIB's decoder source accepts them; no GNSS receiver has
+been tested with either, or with re-encoded frames.
 
 Metrics: `rtcm_filter_decimated_epochs`, `rtcm_filter_reencoded_frames`,
 `rtcm_filter_dropped_satellites`, `rtcm_filter_dropped_cells`,
-`rtcm_filter_epoch_end_frames` and
+`rtcm_filter_epoch_end_bits_cleared`, `rtcm_filter_epoch_end_frames` and
 `rtcm_filter_dropped_{constellation,decimated,empty}`. The starvation window
 grows by `epoch_interval_s`, and with any of these settings MSMs that arrive
 while no observation goes out also count as starved.

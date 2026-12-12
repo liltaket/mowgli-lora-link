@@ -250,6 +250,23 @@ def empty_msm(raw: bytes) -> bytes:
     return _frame(_bits(raw[3:-3])[:_FIXED_HEADER_BITS] + masks)
 
 
+#: Payload bit offset of DF393, the multiple-message bit.
+_MULTIPLE_MESSAGE_BIT = 54
+
+
+def with_multiple_message(raw: bytes, value: bool) -> bytes:
+    """The same MSM with the multiple-message bit set to ``value``.
+
+    Every other bit is kept; only the CRC is recomputed.  ``raw`` must carry a
+    complete MSM header.
+    """
+    bits = _bits(raw[3:-3])
+    index = _MULTIPLE_MESSAGE_BIT
+    if bits[index] == str(int(value)):
+        return raw
+    return _frame(bits[:index] + str(int(value)) + bits[index + 1 :])
+
+
 def _strongest(
     message: Msm,
     satellites: tuple[int, ...],

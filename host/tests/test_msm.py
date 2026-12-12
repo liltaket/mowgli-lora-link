@@ -8,12 +8,14 @@ from host.mowgli_lora.msm import (
     encode_msm,
     parse_msm,
     reduce_msm,
+    with_multiple_message,
 )
 from host.mowgli_lora.rtcm import (
     MSM_CONSTELLATION_BASE,
     RtcmStreamParser,
     parse_msm_header,
 )
+from tools.lora_usb.application import valid_rtcm3
 
 from .rtcm_builders import (
     SIGNAL_FIELDS,
@@ -232,6 +234,24 @@ class EmptyMsmTest(unittest.TestCase):
             self.assertEqual([], after["signals"])
             self.assertEqual({}, after["cells"])
         self.assertEqual(out, encode_msm(parse_msm(out)))
+
+
+class MultipleMessageBitTest(unittest.TestCase):
+    def test_only_the_bit_and_the_crc_change(self):
+        for message_type in (1074, 1127, 1117):
+            raw = observation_frame(message_type, CELLS, multiple_message=1)
+            out = with_multiple_message(raw, False)
+            self.assertTrue(valid_rtcm3(out))
+            self.assertEqual(len(raw), len(out))
+            before, after = decode_msm(raw), decode_msm(out)
+            self.assertEqual(1, before["header"].pop("multiple_message"))
+            self.assertEqual(0, after["header"].pop("multiple_message"))
+            self.assertEqual(before, after)
+            self.assertEqual(raw, with_multiple_message(out, True))
+
+    def test_an_unchanged_bit_returns_the_same_bytes(self):
+        raw = observation_frame(1094, CELLS, multiple_message=0)
+        self.assertIs(raw, with_multiple_message(raw, False))
 
 
 class RandomizedMsmTest(unittest.TestCase):
