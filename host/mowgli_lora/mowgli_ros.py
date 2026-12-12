@@ -1,4 +1,9 @@
-"""Optional ROS 2 adapter for MowgliNext's Universal GNSS RTCM ingress."""
+"""Optional ROS 2 adapter for MowgliNext's Universal GNSS RTCM ingress.
+
+With ``--control-socket`` the same process also collects typed telemetry and
+executes high-level commands that the robot service has already verified.
+RTCM publishing does not depend on that optional part.
+"""
 
 from __future__ import annotations
 
@@ -130,9 +135,20 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=2233)
     parser.add_argument("--topic", default=DEFAULT_TOPIC)
+    parser.add_argument(
+        "--control-socket",
+        default="",
+        help=(
+            "robot service control socket; enables telemetry collection and "
+            "execution of verified high-level commands"
+        ),
+    )
+    parser.add_argument("--telemetry-period", type=float, default=1.0)
     args, ros_args = parser.parse_known_args()
     if not 1 <= args.port <= 65535:
         parser.error("port must be in range 1..65535")
+    if not 0.1 <= args.telemetry_period <= 60:
+        parser.error("telemetry period must be in range 0.1..60 seconds")
 
     try:
         import rclpy
@@ -166,10 +182,15 @@ def main() -> None:
             counters["published"] += 1
 
     node.create_timer(0.02, publish_pending)
+    control = _start_control(node, args) if args.control_socket else None
+    if control is not None:
+        node.create_timer(0.05, control.poll)
     try:
         rclpy.spin(node)
     finally:
         reader.close()
+        if control is not None:
+            control.close()
         node.get_logger().info(
             "RTCM bridge stopped: "
             f"received={reader.frames_received} "
@@ -177,6 +198,27 @@ def main() -> None:
         )
         node.destroy_node()
         rclpy.shutdown()
+
+
+def _start_control(node, args):
+    """Attach telemetry and the executor; failure leaves RTCM publishing intact."""
+    from .control_ipc import LocalControlClient
+    from .mowgli_control import RosHighLevelExecutor, attach_telemetry
+    from .telemetry import TelemetryCollector
+
+    collector = TelemetryCollector()
+    try:
+        executor = RosHighLevelExecutor(node)
+        attach_telemetry(node, collector)
+    except ImportError as exc:
+        LOG.error("Mowgli control disabled; message packages unavailable: %s", exc)
+        return None
+    return LocalControlClient(
+        args.control_socket,
+        executor,
+        collector.snapshot,
+        telemetry_interval_s=args.telemetry_period,
+    )
 
 
 if __name__ == "__main__":
