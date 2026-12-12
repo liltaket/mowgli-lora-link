@@ -139,25 +139,59 @@ class FilterRulesTest(unittest.TestCase):
                     flt.decide(frame(msm_frame(typ), 100.0 + second)).forward
                 )
 
-    def test_static_messages_are_limited_to_every_ten_seconds(self):
-        flt = msm4_filter()
-        for typ in (1005, 1006, 1033, 1230):
-            raw = plain_frame(typ, 40)
-            forwarded = [
-                second
-                for second in range(35)
-                if flt.decide(frame(raw, 50.0 + second)).forward
-            ]
-            self.assertEqual([0, 10, 20, 30], forwarded, typ)
+    def forwarded_seconds(self, flt, typ, seconds=35):
+        raw = plain_frame(typ, 40)
+        return [s for s in range(seconds) if flt.decide(frame(raw, 50.0 + s)).forward]
+
+    def test_station_messages_go_every_two_seconds_and_1033_every_ten(self):
+        for typ in (1005, 1006, 1230):
+            self.assertEqual(
+                list(range(0, 35, 2)), self.forwarded_seconds(msm4_filter(), typ), typ
+            )
+        self.assertEqual([0, 10, 20, 30], self.forwarded_seconds(msm4_filter(), 1033))
+
+    def test_a_thinned_preset_keeps_station_messages_every_ten_seconds(self):
+        for thinning in (
+            {"epoch_interval_s": 5.0},
+            {"constellations": frozenset({"GPS", "Galileo"})},
+            {"max_satellites": {"GPS": 10}},
+        ):
+            for typ in (1005, 1006, 1033, 1230):
+                flt = msm4_filter(**thinning)
+                self.assertEqual(
+                    [0, 10, 20, 30], self.forwarded_seconds(flt, typ), (thinning, typ)
+                )
 
     def test_interval_is_measured_on_the_source_timestamp_not_arrival_order(self):
-        flt = msm4_filter()
+        flt = msm4_filter(epoch_interval_s=5.0)
         raw = plain_frame(1005, 25)
         self.assertTrue(flt.decide(frame(raw, 5.0)).forward)
-        self.assertEqual("interval", flt.decide(frame(raw, 14.99)).reason)
-        self.assertTrue(flt.decide(frame(raw, 15.0)).forward)
+        self.assertEqual("interval", flt.decide(frame(raw, 14.49)).reason)
+        self.assertTrue(flt.decide(frame(raw, 14.5)).forward)
         # A clock regression must not silence the type until the old time.
         self.assertTrue(flt.decide(frame(raw, 1.0)).forward)
+
+    def test_receive_jitter_does_not_halve_the_rate(self):
+        # The source sends exactly every 2 s (10 s); arrival jitters by up to
+        # 50 ms either way.  Without slack, every early frame would be dropped.
+        offsets = (0.0, -0.05, 0.03, -0.04, 0.05, -0.05, 0.0, -0.02, 0.04, -0.05)
+        for kwargs, period in (({}, 2.0), ({"epoch_interval_s": 5.0}, 10.0)):
+            flt = msm4_filter(**kwargs)
+            raw = plain_frame(1005, 25)
+            times = [100.0 + period * n + off for n, off in enumerate(offsets)]
+            sent = [t for t in times if flt.decide(frame(raw, t)).forward]
+            self.assertEqual(times, sent, period)
+
+    def test_slack_never_lets_a_one_hertz_source_through_every_second(self):
+        flt = msm4_filter()
+        self.assertEqual(
+            list(range(0, 20, 2)), self.forwarded_seconds(flt, 1005, seconds=20)
+        )
+        raw = plain_frame(1005, 25)
+        flt = msm4_filter()
+        self.assertTrue(flt.decide(frame(raw, 0.0)).forward)
+        self.assertEqual("interval", flt.decide(frame(raw, 1.79)).reason)
+        self.assertTrue(flt.decide(frame(raw, 1.8)).forward)
 
     def test_ephemerides_sbas_qzss_navic_and_unknown_are_dropped(self):
         flt = msm4_filter()
@@ -384,7 +418,9 @@ class RandomizedStreamTest(unittest.TestCase):
                         self.assertIn(typ, MSM4 + MSM7 + (1005, 1006, 1033, 1230), typ)
                         if typ in (1005, 1006, 1033, 1230):
                             last = forwarded_at.get(typ)
-                            self.assertTrue(last is None or now - last >= 10.0 - 1e-9)
+                            # 2 s or 10 s, less 10 % slack.
+                            limit = 9.5 if typ == 1033 else 1.8
+                            self.assertTrue(last is None or now - last >= limit - 1e-9)
                         if typ in MSM7:
                             # Never forwarded while a fresh MSM4 exists.
                             seen = msm4_seen.get(kind[0])

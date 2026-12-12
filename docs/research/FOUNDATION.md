@@ -197,6 +197,8 @@ All of it is software-tested only [T]:
   - An epoch's end mark is kept on a queued frame where possible, and also
     when the preset drops the epoch's last MSM.
   - Airtime handling, with the budget shown on the web page.
+  - Station position and GLONASS bias messages (1005/1006/1230) every 2 s on
+    band P, every 10 s on a thinned band O link, for a faster first fix.
   - A Raspberry Pi 4 installer and serial device detection, tested in amd64
     Debian Bookworm and Trixie containers, not on a Pi.
 - **Robot.**

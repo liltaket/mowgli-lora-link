@@ -311,12 +311,17 @@ and SF6/BW125 every 3 s to 35–92 %, depending on the base height.
   is replaced a second later. Slower intervals do not buy enough sensitivity
   to make up for that, and their long packets are the ones interference
   hits.
-- **The base position message bounds the first fix** [C]. The MSM4 filter
-  forwards 1005/1006/1033/1230 at most every 10 s (`rtcm_filter`), and the
-  rover cannot compute RTK before it has the base position. Sending 1005 and
-  1230 every 2 s in band P would cut the average wait for it from about 5 s
-  to about 1 s for little airtime; it would need checking against band O's
-  9 % target before applying it there. Not implemented.
+- **The station position message bounds the first fix** [A, C, E]. The
+  rover attempts no ambiguity fix before it has received 1005 or 1006, and
+  fixes GLONASS ambiguities only with 1230 or 1033 (u-blox ZED-F9P
+  integration manual, section 3.1.5.5). The base filter therefore now
+  forwards 1005/1006/1230 every 2 s on band P instead of every 10 s: a cold
+  start waits about 1 s for them on average instead of 5 s, and at most 2 s
+  instead of 10 s (one more interval for each one lost). It costs 1.7 points
+  of base airtime (37.6 % instead of 35.9 %). A thinned filter (band O) keeps
+  10 s, because 2 s would take about 2 points of its 9 % budget. The sweep
+  above used 10 s; the station messages do not count towards the correction
+  age, so its results stand.
 
 ## Recommendations
 
@@ -347,10 +352,17 @@ horizontal accuracy. Change one thing at a time and repeat the same walk.
 3. **SF5 against SF6** at BW250 where the margin is thinnest, with the full
    set every second. If SF6 is clearly better, measure the RTK result with a
    three-constellation set, which brings it under the planning ceiling.
-4. **Band O D3 every 3 s**, only where band P falls short: compare time to
+4. **Station messages every 2 s against every 10 s**: time to first fix
+   over at least ten cold starts each, with a per-type override
+   (`rtcm.filter.types: {1005: {min_interval_s: 10}, 1230: {min_interval_s:
+   10}}`) for the 10 s runs. Keep 2 s if it is faster, as the arithmetic
+   above expects.
+5. **Band O D3 every 3 s**, only where band P falls short: compare time to
    first fix over at least ten cold starts per lane.
-5. **Z-Wave.** List Z-Wave devices in the house, or watch 869.85 MHz on a
-   receiver with both modems off.
+6. **Z-Wave.** List Z-Wave devices in the house, or watch 869.85 MHz on a
+   receiver with both modems off. With the base transmitting, check that the
+   Z-Wave devices still respond normally: the base occupies the channel 38 %
+   of the time.
 
 ## Limitations
 
@@ -383,6 +395,9 @@ and the interference levels are constants at the top of
 - Seeed Studio, "Wio-SX1262 with XIAO ESP32S3 kit" (wiki): part list and
   recommended accessories,
   <https://wiki.seeedstudio.com/wio_sx1262_with_xiao_esp32s3_kit/>.
+- u-blox, ZED-F9P integration manual (UBX-18010802), section 3.1.5.5,
+  RTCM corrections for the rover and the base,
+  <https://content.u-blox.com/sites/default/files/ZED-F9P_IntegrationManual_UBX-18010802.pdf>.
 - Z-Wave radio frequencies by region (CEPT: 868.4 and 869.85 MHz),
   <https://en.wikipedia.org/wiki/Z-Wave#Radio_frequencies>.
 - C. A. Balanis, *Antenna Theory*, 4th ed., Wiley 2016, chapter 4 (small

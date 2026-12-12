@@ -52,10 +52,10 @@ class UnicoreTest(unittest.TestCase):
         plan = rc.unicore_plan(rc.position_from_args(survey_seconds=600), port="COM2")
         commands = plan.text_commands
         self.assertEqual("MODE BASE TIME 600", commands[0])
-        self.assertIn("RTCM1005 COM2 10", commands)
+        self.assertIn("RTCM1005 COM2 1", commands)
         for message in (1074, 1084, 1094, 1124):
             self.assertIn(f"RTCM{message} COM2 1", commands)
-        self.assertIn("RTCM1230 COM2 10", commands)
+        self.assertIn("RTCM1230 COM2 1", commands)
         for message in FORBIDDEN + ("RTCM1104", "RTCM1117", "RTCM1077"):
             self.assertIn(f"UNLOG COM2 {message}", commands)
             self.assertNotIn(f"{message} COM2 1", commands)
@@ -103,12 +103,12 @@ class UbloxTest(unittest.TestCase):
         self.assertEqual(b"\x01", out[0x10780001])  # CFG-USBOUTPROT-UBX
         self.assertEqual(b"\x01", out[0x10780004])  # CFG-USBOUTPROT-RTCM3X
         self.assertNotIn(0x10780002, out)  # NMEA output left alone
-        self.assertEqual(b"\x0a", out[0x209102C0])  # 1005 on USB every 10 epochs
+        self.assertEqual(b"\x01", out[0x209102C0])  # 1005 on USB every epoch
         for key in (0x20910361, 0x20910366, 0x2091036B, 0x20910370):  # MSM4 on USB
             self.assertEqual(b"\x01", out[key])
         for key in (0x209102CF, 0x209102D4, 0x2091031B, 0x209102D9):  # MSM7 off
             self.assertEqual(b"\x00", out[key])
-        self.assertEqual(b"\x0a", out[0x20910306])  # 1230
+        self.assertEqual(b"\x01", out[0x20910306])  # 1230
         self.assertEqual(b"\x01", out[0x2091008B])  # NAV-SVIN
 
     def test_fixed_ecef_signed_high_precision(self):

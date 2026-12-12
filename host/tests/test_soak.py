@@ -247,7 +247,8 @@ class SimulatedRunTest(unittest.TestCase):
         self.assertEqual(1.0, report["delivery"]["delivery_ratio"])
         self.assertEqual(30, report["per_type"]["1019"]["filtered_out"])
         self.assertEqual(30, report["per_type"]["1074"]["delivered"])
-        self.assertEqual(3, report["per_type"]["1005"]["delivered"])
+        # 1005 every second from the source, every 2 s on air.
+        self.assertEqual(15, report["per_type"]["1005"]["delivered"])
         self.assertTrue(report["pass"])
         self.assertTrue(report["final"])
         self.assertEqual(0, report["errors"]["hard_error_total"])

@@ -197,7 +197,8 @@ occupancy in band P: lawful there, but above the 60 % planning ceiling.
    so neither transmitter needs airtime bookkeeping.
 2. Configure the base receiver to output MSM4 for all four constellations
    (1074/1084/1094/1124) with every tracked band, and 1005 (and 1230 for
-   GLONASS) every 10 s. Turn off ephemerides 1019/1020/1042/1044/1045/1046 and the
+   GLONASS) every second; the base filter forwards them every 2 s, which
+   adds 1.7 points of base airtime (37.6 % instead of 35.9 %). Turn off ephemerides 1019/1020/1042/1044/1045/1046 and the
    SBAS/QZSS MSM messages 1107/1117. QZSS is not usefully visible from
    Sweden. Mammotion's own bases send MSM4.
 3. The shared channel then runs at about 35–40 %, close to today's 46 %.

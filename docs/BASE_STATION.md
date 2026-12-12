@@ -234,16 +234,19 @@ The plan both receivers get:
 
 | RTCM message | Interval | Purpose |
 | --- | --- | --- |
-| 1005 | 10 s | Base antenna reference point |
+| 1005 | 1 s | Base antenna reference point |
 | 1033 | 10 s, optional (`--with-1033`, UM98x only) | Receiver and antenna descriptors |
 | 1074, 1084, 1094, 1124 | 1 s | MSM4 observations: GPS, GLONASS, Galileo, BeiDou |
-| 1230 | 10 s (`--no-1230` to drop) | GLONASS code-phase biases |
+| 1230 | 1 s (`--no-1230` to drop) | GLONASS code-phase biases |
 | 1006, 1077/1087/1097/1127 | off | Replaced by 1005 and MSM4 |
 | 1019, 1020, 1042, 1044, 1045, 1046 | off | Ephemerides: the rover receives them from the satellites |
 | 1104, 1107, 1114, 1117 | off | SBAS and QZSS MSM; not used |
 
 This is the `msm4-4c` plan from the [RF assessment](RF_COMPLIANCE_ASSESSMENT.md),
-about 1 kB/s.
+about 1 kB/s. The base filter forwards 1005 and 1230 every 2 s on band P and
+every 10 s on a thinned band O link (see the
+[host README](../host/README.md#base-rtcm-filter)); the NTRIP output carries
+them every second.
 
 Vendor sources and what is not verified:
 

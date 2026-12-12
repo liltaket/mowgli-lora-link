@@ -73,7 +73,7 @@ class NtripCaster(TcpRtcmOutput):
     def sourcetable(self) -> bytes:
         entry = (
             f"STR;{self.mountpoint};{self.mountpoint};RTCM 3.3;"
-            "1005(10),1074(1),1084(1),1094(1),1124(1),1230(10);2;GPS+GLO+GAL+BDS;"
+            "1005(1),1074(1),1084(1),1094(1),1124(1),1230(1);2;GPS+GLO+GAL+BDS;"
             f"SNIP;XXX;{self.latitude:.2f};{self.longitude:.2f};0;0;mowgli-base-station;"
             "none;B;N;0;\r\n"
         )

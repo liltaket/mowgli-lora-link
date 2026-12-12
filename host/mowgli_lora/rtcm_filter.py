@@ -5,10 +5,12 @@ Rate limiting uses the source receive timestamp (``RtcmFrame.received_at``), so
 the decisions are deterministic for a given input and timestamp sequence.
 
 Preset ``msm4`` keeps MSM4 for GPS, GLONASS, Galileo and BeiDou every epoch,
-the station/antenna/GLONASS-bias messages at most every 10 s, and drops
-ephemerides, SBAS/QZSS/NavIC MSMs and every unknown type.  Optionally, per
-constellation, the MSM7 message is forwarded instead while no MSM4 of that
-constellation has been seen for ``msm7_fallback_after_s``.
+the station position and GLONASS bias messages (1005/1006/1230) at most every
+2 s (every 10 s when the preset is thinned, see below), the antenna descriptor
+1033 at most every 10 s, and drops ephemerides, SBAS/QZSS/NavIC MSMs and every
+unknown type.  Optionally, per constellation, the MSM7 message is forwarded
+instead while no MSM4 of that constellation has been seen for
+``msm7_fallback_after_s``.
 
 A preset can be thinned further, for radio profiles with less capacity:
 
@@ -18,6 +20,9 @@ A preset can be thinned further, for radio profiles with less capacity:
   together and the grid cannot drift.
 - ``constellations`` drops the MSMs of every other constellation.
 - ``signals`` and ``max_satellites`` re-encode MSM4 and MSM7 (:mod:`.msm`).
+
+Any of these marks a profile with less capacity, so the station position and
+GLONASS bias messages then keep the 10 s interval.
 
 A forwarded frame is the original object, byte for byte, with three
 exceptions: ``signals`` or ``max_satellites`` removed something from it; it is
@@ -60,9 +65,23 @@ ACTIONS = ("forward", "drop")
 #: inside the 50 ms epoch spacing of a 20 Hz source.
 EPOCH_GRID_TOLERANCE_MS = 10
 
-#: Preset ``msm4`` rules: type -> minimum interval in seconds.
+#: Preset ``msm4`` rules.
 _MSM4_EVERY_EPOCH = (1074, 1084, 1094, 1124)
-_MSM4_STATIC = {1005: 10.0, 1006: 10.0, 1033: 10.0, 1230: 10.0}
+#: A rover attempts no ambiguity fix before it has a station position
+#: (1005/1006), and fixes GLONASS ambiguities only with 1230 or 1033 (u-blox
+#: ZED-F9P integration manual, section 3.1.5.5).  Every 2 s a cold start waits
+#: about 1 s for them on average instead of 5 s.
+_MSM4_STATION = (1005, 1006, 1230)
+_MSM4_STATION_INTERVAL_S = 2.0
+#: With any thinning option the profile has less capacity (band O, where 2 s
+#: would cost about 2 points of a 9 % airtime budget).
+_MSM4_STATION_INTERVAL_THINNED_S = 10.0
+_MSM4_DESCRIPTOR = {1033: 10.0}
+#: A frame this share of its minimum interval early, at most
+#: ``RATE_SLACK_MAX_S``, still counts as on time, so that a source sending at
+#: exactly the interval does not lose every other frame to receive jitter.
+RATE_SLACK = 0.1
+RATE_SLACK_MAX_S = 0.5
 #: MSM7 type -> (constellation, matching MSM4 type) used by the fallback.
 _MSM7_FALLBACK = {
     1077: ("GPS", 1074),
@@ -108,6 +127,11 @@ class FilterConfig:
             self.signals or self.max_satellites
         )
 
+    @property
+    def thinned(self) -> bool:
+        """True when any thinning option is set: a lower-capacity profile."""
+        return self.epoch_interval_s is not None or self.thins_content
+
 
 @dataclass(frozen=True)
 class _Rule:
@@ -122,7 +146,14 @@ def build_rules(config: FilterConfig) -> dict[int, _Rule]:
     if config.preset == "msm4":
         for message_type in _MSM4_EVERY_EPOCH:
             rules[message_type] = _Rule("forward")
-        for message_type, interval in _MSM4_STATIC.items():
+        station = (
+            _MSM4_STATION_INTERVAL_THINNED_S
+            if config.thinned
+            else _MSM4_STATION_INTERVAL_S
+        )
+        for message_type in _MSM4_STATION:
+            rules[message_type] = _Rule("forward", station)
+        for message_type, interval in _MSM4_DESCRIPTOR.items():
             rules[message_type] = _Rule("forward", interval)
         if config.msm7_fallback:
             for message_type in _MSM7_FALLBACK:
@@ -188,8 +219,9 @@ class RtcmFilter:
 
     def _interval_ok(self, message_type: int, now: float, interval: float) -> bool:
         last = self._last_forwarded.get(message_type)
+        slack = min(interval * RATE_SLACK, RATE_SLACK_MAX_S)
         # A clock that went backwards must not silence a type forever.
-        return last is None or now < last or now - last >= interval - 1e-9
+        return last is None or now < last or now - last >= interval - slack - 1e-9
 
     def _msm4_live(self, constellation: str, now: float) -> bool:
         seen = self._last_msm4.get(constellation)

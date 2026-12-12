@@ -42,7 +42,10 @@ RTCM_MSM4 = (1074, 1084, 1094, 1124)
 RTCM_MSM7 = (1077, 1087, 1097, 1127)
 RTCM_EPHEMERIS = (1019, 1020, 1042, 1044, 1045, 1046)
 RTCM_MSM_UNWANTED = (1104, 1107, 1114, 1117)
-STATION_INTERVAL_S = 10
+#: 1005 and 1230 every epoch; the base filter forwards them every 2 s on a
+#: band P link and every 10 s on a thinned one.
+STATION_INTERVAL_S = 1
+DESCRIPTOR_INTERVAL_S = 10
 OBSERVATION_INTERVAL_S = 1
 UNICORE_MAX_SURVEY_S = 3600  # MODE BASE TIME limit, N4 reference table 3-5
 
@@ -136,7 +139,7 @@ def unicore_plan(
         plan.text_commands.append(f"UNLOG{target} RTCM{message}")
     plan.text_commands.append(f"RTCM1005{target} {STATION_INTERVAL_S}")
     if with_1033:
-        plan.text_commands.append(f"RTCM1033{target} {STATION_INTERVAL_S}")
+        plan.text_commands.append(f"RTCM1033{target} {DESCRIPTOR_INTERVAL_S}")
     for message in RTCM_MSM4:
         plan.text_commands.append(f"RTCM{message}{target} {OBSERVATION_INTERVAL_S}")
     if with_1230:

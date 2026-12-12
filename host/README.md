@@ -109,10 +109,16 @@ rtcm:
       1019: {action: forward, min_interval_s: 60}
 ```
 
-Preset `msm4` forwards MSM4 1074/1084/1094/1124 every epoch; 1005, 1006, 1033
-and 1230 at most every 10 s; and drops the ephemerides (1019, 1020, 1042,
-1044, 1045, 1046), SBAS/QZSS/NavIC MSMs and every other type. Rate limits use
-the source receive time of each frame. The preset forwards frames unchanged,
+Preset `msm4` forwards MSM4 1074/1084/1094/1124 every epoch; 1005, 1006 and
+1230 at most every 2 s; 1033 at most every 10 s; and drops the ephemerides
+(1019, 1020, 1042, 1044, 1045, 1046), SBAS/QZSS/NavIC MSMs and every other
+type. The rover attempts no ambiguity fix before it has the station position,
+and fixes GLONASS ambiguities only with 1230 or 1033, so sending those every
+2 s instead of every 10 s shortens a cold start by about 4 s on average, for
+1.7 points of base airtime on band P SF5/BW250. Rate limits use the source
+receive time of each frame; a frame up to 10 % of its interval early (at most
+0.5 s) still counts as on time, so a source that sends at exactly the
+interval does not lose every other frame to timing jitter. The preset forwards frames unchanged,
 except that it keeps each epoch's end mark when the MSM that carried it is one
 it drops, for example an MSM7 sent after the MSM4s (see the end mark under
 [thinning](#thinning-for-lower-capacity-radio-profiles)). With `msm7_fallback`, a constellation that has had no MSM4 for
@@ -148,7 +154,9 @@ filtering, use `python3 -m tools.lora_usb.rf_budget --rtcm-recording FILE
 ### Thinning for lower-capacity radio profiles
 
 A preset can be cut down further. All four settings are off by default and
-need a preset:
+need a preset. Any of them also returns 1005, 1006 and 1230 to every 10 s,
+because a thinned profile (band O) has no room for them every 2 s; a per-type
+`min_interval_s` still overrides that:
 
 ```yaml
 rtcm:

@@ -351,7 +351,10 @@ every satellite tracking every signal, conservative by 20–35 % against real
 recordings) for the diets D0–D4 of
 [RANGE_OPTIONS.md](RANGE_OPTIONS.md#what-the-corrections-weigh). `full` is
 `rf_budget`'s `msm4-4c` (MSM4 GPS/GLONASS/Galileo/BeiDou with live-sky
-signal counts). 1005 (and 1230 for `full`) go every 10 s. Static frames go
+signal counts). 1005 (and 1230 for `full`) go every 10 s, as the base filter
+sent them when these results were made; it now sends them every 2 s on band
+P (`static_interval_s: 2` in an option models that). They do not count
+towards the correction age, so only airtime changes. Static frames go
 first in an epoch, so the burst ends with the last MSM frame. Airtime is the
 SX126x formula of `airtime.LoRaPhy`. Robot telemetry is the 62-byte air
 frame, every 2 s (the service default).

@@ -17,8 +17,9 @@ rtcm:
     host: 127.0.0.1
     port: 2101
   # Base-side content filter, applied before fragments are scheduled.
-  # preset msm4: MSM4 for GPS/GLONASS/Galileo/BeiDou every epoch; 1005/1006,
-  # 1033 and 1230 at most every 10 s; ephemerides, SBAS/QZSS/NavIC MSMs and
+  # preset msm4: MSM4 for GPS/GLONASS/Galileo/BeiDou every epoch; 1005/1006
+  # and 1230 at most every 2 s (10 s with any thinning option below), 1033 at
+  # most every 10 s; ephemerides, SBAS/QZSS/NavIC MSMs and
   # unknown types are dropped.  preset none forwards everything unchanged.
   filter:
     preset: msm4

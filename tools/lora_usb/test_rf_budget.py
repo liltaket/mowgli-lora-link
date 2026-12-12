@@ -406,8 +406,8 @@ class FilteredRecordingTests(unittest.TestCase):
             self.assertNotIn(1019, summary["forwarded_by_type"])
             self.assertEqual(40, summary["dropped_by_type"][1019])
             self.assertNotIn(1107, summary["forwarded_by_type"])
-            # 1005/1230 limited to every 10 s over 40 s of data.
-            self.assertEqual(4, summary["forwarded_by_type"][1005])
+            # 1005/1230 limited to every 2 s over 40 s of data.
+            self.assertEqual(20, summary["forwarded_by_type"][1005])
             self.assertLess(rtcm_bytes_per_second(kept), rtcm_bytes_per_second(plain))
             self.assertEqual(
                 {1077: 35, 1087: 35, 1097: 35, 1127: 35},
