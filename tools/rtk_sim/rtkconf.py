@@ -1,0 +1,163 @@
+"""Generate RTKLIB (demo5 / RTKLIB-EX) rnx2rtkp configuration files.
+
+The defaults follow the u-blox F9P example configuration that ships with
+RTKLIB-EX (``data/config/f9p_ppk.conf``), changed for a real-time-like run:
+
+- forward filter only (``pos1-soltype=forward``), no smoother;
+- GLONASS ambiguities left float (``pos2-gloarmode=off``): the two stations
+  use receivers from different makers, and an F9P rover without GLONASS bias
+  messages also keeps them float;
+- correction age limit 60 s (``pos2-maxage``), the F9P default, so the age
+  limit is never shorter than the correction interval plus lost epochs;
+- base position and antenna types from the RINEX headers, with antenna
+  phase-centre models from an ANTEX file.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+# Navigation-system bit mask used by pos1-navsys.
+NAVSYS_BITS = {"G": 1, "S": 2, "R": 4, "E": 8, "J": 16, "C": 32, "I": 64}
+
+ARMODES = ("off", "continuous", "instantaneous", "fix-and-hold")
+
+BASE_OPTIONS: dict[str, str] = {
+    "pos1-posmode": "kinematic",
+    "pos1-frequency": "l1+l2",
+    "pos1-soltype": "forward",
+    "pos1-elmask": "15",
+    "pos1-snrmask_r": "off",
+    "pos1-snrmask_b": "off",
+    "pos1-dynamics": "on",
+    "pos1-tidecorr": "off",
+    "pos1-ionoopt": "brdc",
+    "pos1-tropopt": "saas",
+    "pos1-sateph": "brdc",
+    "pos1-exclsats": "",
+    "pos1-navsys": "45",
+    "pos2-armode": "fix-and-hold",
+    "pos2-gloarmode": "off",
+    "pos2-bdsarmode": "on",
+    "pos2-arfilter": "on",
+    "pos2-arthres": "3",
+    "pos2-arthresmin": "3",
+    "pos2-arthresmax": "3",
+    "pos2-arthres1": "0.1",
+    "pos2-arthres2": "0",
+    "pos2-arthres3": "1e-09",
+    "pos2-arthres4": "1e-05",
+    "pos2-varholdamb": "0.1",
+    "pos2-gainholdamb": "0.01",
+    "pos2-arlockcnt": "5",
+    "pos2-minfixsats": "4",
+    "pos2-minholdsats": "5",
+    "pos2-mindropsats": "10",
+    "pos2-arelmask": "25",
+    "pos2-arminfix": "20",
+    "pos2-armaxiter": "1",
+    "pos2-elmaskhold": "15",
+    "pos2-aroutcnt": "20",
+    "pos2-maxage": "60",
+    "pos2-syncsol": "off",
+    "pos2-slipthres": "0.05",
+    "pos2-dopthres": "0",
+    "pos2-rejionno": "2",
+    "pos2-rejcode": "10",
+    "pos2-niter": "1",
+    "pos2-baselen": "0",
+    "pos2-basesig": "0",
+    "out-solformat": "xyz",
+    "out-outhead": "on",
+    "out-outopt": "on",
+    "out-outvel": "off",
+    "out-timesys": "gpst",
+    "out-timeform": "tow",
+    "out-timendec": "3",
+    "out-outsingle": "off",
+    "out-maxsolstd": "0",
+    "out-height": "ellipsoidal",
+    "out-solstatic": "all",
+    "out-outstat": "off",
+    "misc-timeinterp": "off",
+    "stats-eratio1": "300",
+    "stats-eratio2": "300",
+    "stats-eratio5": "300",
+    "stats-errphase": "0.005",
+    "stats-errphaseel": "0.005",
+    "stats-errphasebl": "0",
+    "stats-errdoppler": "1",
+    "stats-snrmax": "52",
+    "stats-errsnr": "0",
+    "stats-errrcv": "0",
+    "stats-stdbias": "30",
+    "stats-stdiono": "0.03",
+    "stats-stdtrop": "0.3",
+    "ant1-postype": "llh",
+    "ant1-anttype": "*",
+    "ant2-postype": "rinexhead",
+    "ant2-anttype": "*",
+    "ant2-maxaveep": "1",
+    "ant2-initrst": "on",
+}
+
+
+def navsys_mask(systems: str) -> int:
+    mask = 0
+    for letter in systems:
+        if letter not in NAVSYS_BITS:
+            raise ValueError(f"unknown constellation letter {letter!r}")
+        mask |= NAVSYS_BITS[letter]
+    return mask
+
+
+def build_options(
+    *,
+    armode: str = "fix-and-hold",
+    systems: str = "GREC",
+    frequencies: int = 2,
+    mode: str = "kinematic",
+    maxage: float = 60.0,
+    antex: Path | None = None,
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
+    if armode not in ARMODES:
+        raise ValueError(f"unknown AR mode {armode}")
+    if frequencies not in (1, 2):
+        raise ValueError("frequencies must be 1 or 2")
+    if mode not in ("kinematic", "static"):
+        raise ValueError(f"unknown positioning mode {mode}")
+    options = dict(BASE_OPTIONS)
+    options["pos2-armode"] = armode
+    options["pos1-navsys"] = str(navsys_mask(systems))
+    options["pos1-frequency"] = "l1" if frequencies == 1 else "l1+l2"
+    options["pos1-posmode"] = mode
+    options["pos2-maxage"] = f"{maxage:g}"
+    if mode == "static":
+        options["pos1-dynamics"] = "off"
+        options["out-solstatic"] = "single"
+    if antex is not None:
+        options["file-rcvantfile"] = str(antex)
+        options["file-satantfile"] = str(antex)
+    if extra:
+        unknown = [
+            key
+            for key in extra
+            if key not in options
+            and not key.startswith(("file-", "pos", "out-", "stats-", "ant", "misc-"))
+        ]
+        if unknown:
+            raise ValueError(f"unknown RTKLIB options {unknown}")
+        options.update(extra)
+    return options
+
+
+def render(options: dict[str, str]) -> str:
+    lines = ["# generated by tools/rtk_sim/rtkconf.py"]
+    lines += [f"{key:<20}={value}" for key, value in options.items()]
+    return "\n".join(lines) + "\n"
+
+
+def write_config(path: Path, **kwargs) -> Path:
+    path.write_text(render(build_options(**kwargs)))
+    return path
