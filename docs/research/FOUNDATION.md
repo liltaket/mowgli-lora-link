@@ -19,6 +19,8 @@ evidence behind each statement is labelled:
 - **[S-T]** the power-against-airtime sweep over base height, obstacles and
   interference ([TRADE_STUDY.md](TRADE_STUDY.md)), the same uncalibrated
   link model as [S-RF];
+- **[S-Site]** the short-range site study with the kit antennas
+  ([SITE_STUDY.md](SITE_STUDY.md)), the same uncalibrated link model;
 - **[T]** software tests and builds in this repository.
 
 ## Answer
@@ -60,6 +62,15 @@ evidence behind each statement is labelled:
     every 5 s in every case.
   - Each doubling of the base antenna's height adds about 6 dB, as much as
     two doublings of airtime.
+- **At short range the antennas' orientation matters more than the
+  profile** [S-Site]:
+  - The kit's antenna is a small printed strip (0.04 dBi), polarised along
+    its length. Lying flat at the robot it cost 8–15 dB in the model.
+  - With both kit antennas upright, today's profile covered at least 95 %
+    of a garden up to 100 m from an indoor base when each wall loses up to
+    20 dB, and 97 % of an open field to 400 m from a base at 1 m or higher.
+  - No slower band P profile beat today's 1 s cadence with the full
+    four-constellation set, which also gives the fastest first fix.
 - **Recommended order:**
   1. Raise the base antenna and use Rx boosted gain (built). Measure the
      range on band P.

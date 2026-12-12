@@ -154,6 +154,7 @@ python3 -m tools.lora_usb.rf_budget
 - [Monte Carlo simulation of the correction link (research)](docs/research/RF_SIMULATION.md)
 - [RTK with sparse corrections: RTKLIB simulation (research)](docs/research/RTK_CORRECTION_SIM.md)
 - [Power or airtime: what buys the most range (research)](docs/research/TRADE_STUDY.md)
+- [Short-range sites: the kit antenna, orientation and the best RTK link (research)](docs/research/SITE_STUDY.md)
 
 ## Repository status and license
 

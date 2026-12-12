@@ -141,7 +141,35 @@ antennas. A mower that tilts on slopes, or a whip bent over by a roof edge,
 will move the loss around. Vertical whips and vertical collinear antennas
 also radiate toward the horizon, which is where the robot is.
 
+Real surroundings scatter part of the signal into the other polarisation,
+so a crossed pair loses about the environment's cross-polarisation
+discrimination rather than an unlimited amount. The site study assumed
+8 dB around a house and 15 dB in the open: a robot antenna lying flat cost
+8–15 dB in the model, and on an open field at 300–400 m it was the
+difference between covering the area and losing it
+([SITE_STUDY.md](research/SITE_STUDY.md)). Neither value was measured; the
+walk test can measure it by turning the robot's antenna flat at the far
+edge.
+
 ## Antennas
+
+### The kit's FPC antenna
+
+The XIAO ESP32-S3 and Wio-SX1262 kit ships with a 40 × 7 mm flexible printed
+antenna on a 50 mm IPEX cable, 0.04 dBi peak gain, which the manufacturer
+describes as for testing. It is not a patch: at about 0.12 wavelength it is
+an electrically short radiator whose pattern is a ring around its long
+axis, polarised along it. Stick it upright (long axis vertical), on the
+inside of the enclosure wall or better outside it, and away from the
+battery and metal. Declare its gain in the build: with
+`MOWGLI_LORA_ANTENNA_GAIN_CDBI=4` the band P power may be +6 dBm for the
+same e.r.p. margin as the default, 2 dB more than with the default dipole
+declaration. The manufacturer's 2 dBi rod (195 mm, SMA) with its 120 mm
+SMA-to-IPEX cable has about 1.7 dB more gain net of the cable. In band P
+that helps only on receive, because the e.r.p. cap holds the transmit side;
+in band O it helps at both ends. Mounted outside the enclosure, it is also
+less detuned by its surroundings. See
+[SITE_STUDY.md](research/SITE_STUDY.md).
 
 ### Quarter-wave whips and ground planes
 

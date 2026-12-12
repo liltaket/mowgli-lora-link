@@ -71,6 +71,8 @@ python -m tools.rf_sim run tools/rf_sim/scenarios/suburban_house.yaml \
 python -m tools.rf_sim run tools/rf_sim/scenarios/wooded_edge.yaml \
     --base-height-m 8 --sigma-db 8 --extra-loss-db 6   # sensitivity overrides
 python -m tools.rf_sim fit walk.csv --tx-erp-dbm 6.99 --rx-gain-dbi 2.15
+python -m tools.rf_sim.site_study orient                 # short-range sites,
+python -m tools.rf_sim.site_study sweep --workers 8      # see SITE_STUDY.md
 ```
 
 `run` prints one row per option and receiver setup. `--csv` writes one row
@@ -92,7 +94,7 @@ go out back to back with the measured 13 ms host gap
 
 ```text
 SINR = P_rx - S(x, y) + 10 log10(g) - 10 log10(N + I)          [dB]
-P_rx = e.r.p. + 2.15 - L_prop(d, h_b, h_r, patterns) - A_obst - A_extra + G_rx
+P_rx = e.r.p. + 2.15 - L_prop(d, h_b, h_r, patterns) - A_terrain - A_obst - A_extra + G_rx
 ```
 
 with `S` the shadowing value at the robot's position, `g` the packet's fading
@@ -135,8 +137,10 @@ rho_s = exp(-8 (pi h_rms sin psi / lambda)^2)                        (Ament 1953
 `F` are the antennas' normalised elevation field patterns: a half-wave dipole
 `cos(pi/2 sin e)/cos e`, and the collinear modelled as an in-phase vertical
 array of half-wave dipoles spaced half a wavelength, with as many elements
-as its gain implies (four for 5.9 dBd). The peak gains are added separately.
-This pattern is idealised, not a product measurement.
+as its gain implies (four for 5.9 dBd). An electrically short element (the
+kit's FPC antenna, see [SITE_STUDY.md](SITE_STUDY.md)) uses the short
+dipole's `cos e`. The peak gains are added separately. These patterns are
+idealised, not product measurements.
 
 With `Gamma = -1` the expression tends to the textbook
 `40 log10 d - 20 log10(h_b h_r)` (a unit test checks this). Over real ground
@@ -148,6 +152,33 @@ reproduces the interference lobes at short range, which the asymptote cannot.
 
 A `log_distance` model, `L = L(d0) + 10 n log10(d/d0)`, replaces two-ray once
 field data has been fitted (see [Calibration](#calibrating-with-field-data)).
+
+#### Antenna orientation
+
+Each antenna has an axis: vertical, or horizontal at a compass bearing (the
+base's `antenna_bearing_deg`, or the robot's mount angle relative to its
+heading, which the path gives). With an axis that is not vertical, two-ray
+becomes a vector sum:
+
+```text
+c = (F(a_t) a_t_perp(u_t)) . (F(a_r) a_r_perp(u_r))     per ray, a_perp the axis
+                                                        component across the ray
+ground ray: split into TE and TM parts with Gamma_h and Gamma_v
+E/E0 = c1 exp(-j k r1)/r1 + rho_s (c2_TE Gamma_h + c2_TM Gamma_v) exp(-j k r2)/r2
+```
+
+Real surroundings scatter some power into the other polarisation. With
+`P_vv` the power of the same link with both antennas vertical, the model adds
+
+```text
+P_x = (1 - (c1 / c1_vv)^2) 10^(-XPD/10) P_vv
+```
+
+so a crossed pair loses about the cross-polarisation discrimination `XPD`
+(environment key `xpd_db`, default 10 dB [As]), and a matched pair loses
+nothing. With both axes vertical the expression is exactly the scalar
+two-ray above (a unit test compares the two). Free space and `log_distance`
+apply the direct ray's coupling and the same floor as an extra loss.
 
 ### Obstacles
 
@@ -162,6 +193,10 @@ power (`L = -10 log10 sum 10^(-L_i/10)`):
   ray enters and leaves the footprint;
 - **left and right**: knife-edge diffraction around the footprint's corners
   in the horizontal plane.
+
+A base inside a building's footprint and below its height (a modem
+indoors) has only the through path: diffraction over or around a building
+needs the transmitter outside it.
 
 Knife edge, ITU-R P.526-15 eqs. (26) and (31):
 
@@ -189,6 +224,29 @@ Obstacles in series add their losses. Neither this nor the power sum is taken
 from a standard. Adding the losses of separate obstacles that each see the
 full path resembles the Epstein–Peterson method without its sub-path
 geometry. It is optimistic for closely spaced obstacles.
+
+### Terrain
+
+A scenario may give ground heights on a regular grid (`terrain:` with
+`origin_m`, `step_m` and `heights_m`, rows along +y). Without it the ground
+is flat. With it, for each base–robot path the profile is sampled every 5 m
+(bilinear interpolation, clamped at the grid's edges), and:
+
+- a least-squares line through the profile stands in for the reflecting
+  ground. Each antenna's height above that line is its effective height in
+  the two-ray model, but never less than its own height. This is the
+  smooth-earth idea of ITU-R P.452-17 §5.1.6.3, with one regression line and
+  no earth curvature at these ranges;
+- ground that rises into the path adds the Deygout loss over the profile
+  above that line, less the Deygout loss of the line itself, never below
+  zero (the delta-Bullington idea of P.452-17 §4.5). Even slopes and valleys
+  add nothing; the smooth ground is the two-ray model's job.
+
+A valley therefore helps (both ends sit above the regression line, which
+raises their effective heights), and a ridge costs diffraction. Both depend
+on the grid's accuracy: a 25 m elevation model with metres of vertical error
+can create or hide a few metres of effective height. Obstacles keep heights
+above local ground but are still placed on the terminals' plane.
 
 ### Shadowing and fading
 
@@ -349,6 +407,8 @@ Per option and receiver setup, over all positions, times and runs:
 | e.r.p. | 5 mW (P); 141 mW (O, dipole); 490 mW (O, +22 dBm, 1 dB cable, 5.9 dBd collinear) | PTSFS 2025:1 §146, §148 [A]; RANGE_OPTIONS.md |
 | Robot e.r.p. | 5 mW (P); 141 mW (O) | As above |
 | Antennas | Half-wave dipoles (2.15 dBi); collinear 8.05 dBi, idealised pattern | [As] |
+| Antenna presets | `dipole` 2.15 dBi; `kit_fpc` 0.04 dBi, short element; `rod_2dbi` 2 dBi, 0.3 dB cable; `collinear` | Kit and accessory data, see SITE_STUDY.md [A] |
+| Cross-polarisation discrimination | 10 dB unless a scenario sets `xpd_db` | [As] |
 | Feed loss | Base 0.5 dB (dipole), 1.0 dB (collinear); robot 0 dB | [As], RANGE_OPTIONS.md |
 | SX1262 NF (boosted) | 6.5 dB | Reproduces datasheet sensitivity (`rf_budget`) |
 | Power-saving penalty | +3 dB NF | [As], within the datasheet's up-to-4 dB row difference |
@@ -383,6 +443,19 @@ D2 every 2 s), `p-sf8-d0` (SF8/BW125, D0 every 5 s), `o141-d2-5s` and
 `o141-d3-3s` (band O, 141 mW dipole, D2 every 5 s / D3 every 3 s), and
 `o500-d2-5s` and `o500-d3-3s` (band O, 490 mW collinear). The library also
 holds D1 and D4 variants (`python -m tools.rf_sim options`).
+
+Optional keys, used by [SITE_STUDY.md](SITE_STUDY.md) and by none of the
+examples:
+
+| Key | Meaning |
+| --- | --- |
+| `base.antenna_axis`, `robot.antenna_axis` | `vertical` (default) or `horizontal` |
+| `base.antenna_bearing_deg` | compass bearing of a horizontal base antenna (0 = +y, 90 = +x) |
+| `robot.antenna_mount_deg` | a horizontal robot antenna's angle from the direction of travel, clockwise |
+| `robot.heading_deg` | the robot's heading in a stationary layout (a path gives its own) |
+| `environment.xpd_db` | cross-polarisation discrimination, dB |
+| `terrain` | ground height grid, see [Terrain](#terrain) |
+| option `base_antenna`, `robot_antenna` | an antenna preset, before any gain or cable override |
 
 ## Results [S]
 
@@ -546,10 +619,14 @@ because the robot is within a few degrees of the horizon.
 
 ## Limitations
 
-- **Flat earth.** No terrain, slopes or ground that rises into the path. The
-  ground is one homogeneous half-space; no surface wave (Norton), which
-  matters for vertical polarisation with antennas within about a wavelength
-  of the ground and could add signal at the robot.
+- **Terrain is optional and coarse.** Without a `terrain:` grid the ground
+  is flat. With one, the regression line and the profile's Deygout edges
+  are an approximation that knows nothing of the local slope at the
+  reflection point. The ground is one homogeneous half-space; no surface
+  wave (Norton), which matters for vertical polarisation with antennas
+  within about a wavelength of the ground and could add signal at the robot.
+- **Polarisation.** The cross-polarisation discrimination is an assumed
+  constant per scenario; it depends on the clutter and was not measured.
 - **Obstacles.** Boxes with flat tops; no pitched roofs, no reflections from
   walls, no scattering off trees; obstacles combine in series by adding
   losses and paths by power sum. Diffraction and two-ray are added, not
