@@ -153,6 +153,7 @@ python3 -m tools.lora_usb.rf_budget
 - [More range than band P's 5 mW (research)](docs/research/RANGE_OPTIONS.md)
 - [Monte Carlo simulation of the correction link (research)](docs/research/RF_SIMULATION.md)
 - [RTK with sparse corrections: RTKLIB simulation (research)](docs/research/RTK_CORRECTION_SIM.md)
+- [Power or airtime: what buys the most range (research)](docs/research/TRADE_STUDY.md)
 
 ## Repository status and license
 

@@ -16,6 +16,9 @@ evidence behind each statement is labelled:
 - **[S-RTK]** RTKLIB processing of recorded Nordic base and rover data with
   corrections thinned, delayed and lost
   ([RTK_CORRECTION_SIM.md](RTK_CORRECTION_SIM.md));
+- **[S-T]** the power-against-airtime sweep over base height, obstacles and
+  interference ([TRADE_STUDY.md](TRADE_STUDY.md)), the same uncalibrated
+  link model as [S-RF];
 - **[T]** software tests and builds in this repository.
 
 ## Answer
@@ -38,20 +41,31 @@ evidence behind each statement is labelled:
 - **The one harmful case is a partial epoch** [S-RTK]: an epoch from which
   one constellation's message was lost.
   - In RTKLIB it produced wrong fixes. Dropping the whole epoch did not.
-  - The robot must therefore forward only complete epochs. This is being
-    added to the robot service.
+  - The robot therefore forwards only complete epochs; the robot service
+    does this by default [T].
 - **Band O gives the most range by far** [E, S-RF]:
   - +17.5 to +23 dB over today's link.
   - In the simulated gardens it kept more than 99.7 % epoch delivery in
     every sensitivity case, with margin to spare.
   - The price is a correction every 3–5 s and a thinned message set, which
     the RTK results say the robot tolerates.
+- **Power beats airtime** [E, S-T]:
+  - Slower modulation buys about 3.1 dB per doubling of airtime. Band O
+    buys 14.5–19.9 dB at the same modulation with no extra airtime.
+  - The best band O setting kept corrections fresh 1.9–2.7 times as far as
+    the best band P setting at every base height, obstacle level and
+    interference level swept. Interference widens the gap, because long
+    packets are hit more often.
+  - In band O, GPS + Galileo every 3 s matched or beat three constellations
+    every 5 s in every case.
+  - Each doubling of the base antenna's height adds about 6 dB, as much as
+    two doublings of airtime.
 - **Recommended order:**
   1. Raise the base antenna and use Rx boosted gain (built). Measure the
      range on band P.
   2. If band P does not cover the garden, switch both modems to the band O
-     lane (built, not flashed). Use three constellations every 5 s, or
-     GPS + Galileo every 3 s.
+     lane (built, not flashed). GPS + Galileo every 3 s is the more robust
+     choice; three constellations every 5 s keeps more satellites.
   3. Keep NTRIP over Wi-Fi or LTE as the full-rate path wherever the robot
      has it.
 
@@ -143,7 +157,7 @@ robot, a wooded edge), every lane worked with Rx boosted gain [S-RF]:
 | Lane | Range | Correction rate and content | Robot effect [S-RTK] | Complexity | Status |
 | --- | --- | --- | --- | --- | --- |
 | Band P SF5/BW250, full set every 1 s | Baseline | Everything | Fastest fix and re-fix | Lowest | Built; boosted gain added [T] |
-| Band P, slower profile (SF7/SF8 BW125) | +8 to +10.5 dB | Every 2–5 s, thinned; 35–50 % airtime on a shared channel | Fix held; slower re-fix | Needs a new firmware profile and longer link time-outs | Not built |
+| Band P, slower profile (SF7/SF8 BW125) | +8 to +10.5 dB; most of it lost under interference [S-T] | Every 2–5 s, thinned; 35–50 % airtime on a shared channel | Fix held; slower re-fix | Needs a new firmware profile and longer link time-outs | Not built |
 | Band O SF5/BW125, three constellations every 5 s | +17.5 to +23 dB | Every 5 s, 10 satellites per constellation | Fix held; TTFF about unchanged; re-fix slightly slower at 2.8 km | Airtime governor, flash ledger, thinning, complete-epoch gate | Built, not flashed [T] |
 | Band O SF5/BW125, GPS + Galileo every 3 s | +17.5 to +23 dB | Every 3 s, two constellations | Fix held; TTFF +6–11 s; fastest single-epoch re-fix in the data | As above | Built, not flashed [T]; close to the 9 % budget |
 | NTRIP over Wi-Fi or LTE | Network coverage | Full rate | Best | Robot needs connectivity | Caster built into the base station |
@@ -169,14 +183,21 @@ All of it is software-tested only [T]:
 - **Base.**
   - RTCM thinning: epoch decimation by GNSS time, constellation selection,
     and signal and satellite caps with an MSM re-encoder.
-  - An epoch's end mark is kept on a queued frame where possible.
+  - An epoch's end mark is kept on a queued frame where possible, and also
+    when the preset drops the epoch's last MSM.
   - Airtime handling, with the budget shown on the web page.
   - A Raspberry Pi 4 installer and serial device detection, tested in amd64
     Debian Bookworm and Trixie containers, not on a Pi.
+- **Robot.**
+  - The epoch gate: MSMs are held per epoch and released only as complete
+    epochs, checked against the base's message IDs and the expected
+    constellations. On by default.
 - **Tools.**
   - `rf_budget` with a band O plan and `--filter-config`.
   - `tools/rf_sim`: the link simulator and its field-data fit.
   - `tools/rtk_sim`: the RTKLIB thinning and loss study.
+  - `tools/rf_sim/trade_study.py` and `tools/rf_sim/calculator.html`: the
+    power-against-airtime sweep and a live browser version of it.
 
 ## What only hardware can settle
 
@@ -203,7 +224,8 @@ Before any lane is used 24/7:
   band O.
 - **Which band O diet.** Three constellations every 5 s (more satellites,
   more margin under the budget), or GPS + Galileo every 3 s (fresher
-  corrections, little budget margin).
+  corrections, little budget margin). The trade study favours GPS + Galileo
+  every 3 s for range and against interference.
 - **Whether to pursue a slow band P profile at all.** Band O gives about
-  twice its gain in dB.
+  twice its gain in dB, and slow profiles suffer most from interference.
 - **Publishing.** When to push this branch and open draft pull requests.
