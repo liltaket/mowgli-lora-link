@@ -142,6 +142,7 @@ python3 -m tools.lora_usb.rf_budget
 - [Roadmap and integration boundary](docs/ROADMAP.md)
 - [RTK base station: hardware, install, receiver setup, web UI](docs/BASE_STATION.md)
 - [Base-station computer sizing (research)](docs/research/BASE_STATION_COMPUTE.md)
+- [Monte Carlo simulation of the correction link (research)](docs/research/RF_SIMULATION.md)
 - [Antenna and range](docs/ANTENNA_AND_RANGE.md)
 
 ## Repository status and license

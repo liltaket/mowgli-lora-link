@@ -288,6 +288,9 @@ two-ray at 10 dB margin for three height pairs [E].
 - **What the model ignores.** Buildings and trees are not in the two-ray
   model. Use the n = 3–4 multipliers above for gardens. The two-ray ranges are
   for comparing options.
+- **Simulation.** [RF_SIMULATION.md](RF_SIMULATION.md) compares these
+  options with a Monte Carlo model of example gardens (obstacles, shadowing,
+  fading, packet errors, the band O governor).
 
 ### Rx boosted gain
 
