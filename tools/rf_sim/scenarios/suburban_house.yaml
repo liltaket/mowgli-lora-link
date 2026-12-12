@@ -1,0 +1,62 @@
+# Suburban plot: base on a 3 m pole in the front garden, the house between
+# the base and a long back lawn (24-150 m) the robot mows in stripes.  A
+# front hedge, a wooden shed and a boundary hedge add smaller obstructions.  Assumed values are marked in
+# docs/research/RF_SIMULATION.md.
+name: suburban-house
+description: House between base and robot; robot mows the back lawn in stripes
+base:
+  position_m: [0, 0]
+  antenna_height_m: 3.0
+robot:
+  antenna_height_m: 0.3
+  speed_m_s: 0.4
+  stripes:
+    x: [24, 150]
+    y: [-20, 20]
+    spacing_m: 8
+environment:
+  ground:
+    preset: medium_dry
+    roughness_m: 0.03
+  shadowing:
+    sigma_db: 4.0
+    decorrelation_m: 10
+  fading:
+    k_factor_db: 6.0
+    doppler_floor_hz: 0.5
+obstacles:
+  - type: building
+    name: house
+    footprint: [[8, -6], [20, -6], [20, 6], [8, 6]]
+    height_m: 6.5
+    wall_loss_db: 12
+    interior_loss_db_per_m: 0.5
+  - type: building
+    name: shed
+    footprint: [[30, 10], [34, 10], [34, 13], [30, 13]]
+    height_m: 2.5
+    wall_loss_db: 4
+  - type: vegetation
+    name: front hedge
+    footprint: [[3, -10], [4.5, -10], [4.5, 10], [3, 10]]
+    height_m: 2.2
+  - type: vegetation
+    name: side hedge
+    footprint: [[24, 22], [150, 22], [150, 23.5], [24, 23.5]]
+    height_m: 2.0
+options:
+  - p-today
+  - p-sf7-d2
+  - p-sf8-d0
+  - o141-d2-5s
+  - o141-d3-3s
+  - o500-d2-5s
+  - o500-d3-3s
+receivers: [boosted, power_saving, boosted_lna]
+simulation:
+  runs: 3
+  duration_s: 5400
+  warmup_s: 30
+  seed: 1
+  path_step_m: 1.0
+  map_cell_m: 4.0

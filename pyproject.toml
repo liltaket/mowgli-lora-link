@@ -33,7 +33,15 @@ mowgli-lora-pair = "host.mowgli_lora.pair:main"
 mowgli-base-station = "host.mowgli_base.app:entry_point"
 
 [tool.setuptools]
-packages = ["host", "host.mowgli_base", "host.mowgli_lora", "tools", "tools.lora_usb"]
+packages = [
+    "host",
+    "host.mowgli_base",
+    "host.mowgli_lora",
+    "tools",
+    "tools.lora_usb",
+    "tools.rf_sim",
+]
 
 [tool.setuptools.package-data]
 "host.mowgli_base" = ["static/*"]
+"tools.rf_sim" = ["scenarios/*.yaml"]

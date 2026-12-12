@@ -1,0 +1,52 @@
+# Garden with a wooded edge: a main lawn by the house, an 80 m deep stand of
+# deciduous trees, and a far lawn beyond it out to 400 m.  The robot is parked at grid
+# points over all three zones (points inside the trees use ITU-R P.833 with
+# one terminal in woodland).  Assumed values are marked in
+# docs/research/RF_SIMULATION.md.
+name: wooded-edge
+description: Main lawn, 80 m of woodland, far lawn out to 400 m; base on a 4 m mast
+base:
+  position_m: [0, 0]
+  antenna_height_m: 4.0
+robot:
+  antenna_height_m: 0.3
+  grid:
+    x: [20, 400]
+    y: [-40, 40]
+    step_m: 20
+environment:
+  ground:
+    preset: medium_dry
+    roughness_m: 0.03
+  shadowing:
+    sigma_db: 5.0
+    decorrelation_m: 10
+  fading:
+    k_factor_db: 6.0
+    doppler_floor_hz: 1.0
+  vegetation_model: p833
+obstacles:
+  - type: building
+    name: house
+    footprint: [[-12, -6], [-2, -6], [-2, 6], [-12, 6]]
+    height_m: 6.5
+    wall_loss_db: 12
+    interior_loss_db_per_m: 0.5
+  - type: vegetation
+    name: woodland
+    footprint: [[60, -100], [140, -100], [140, 100], [60, 100]]
+    height_m: 14
+options:
+  - p-today
+  - p-sf7-d2
+  - p-sf8-d0
+  - o141-d2-5s
+  - o141-d3-3s
+  - o500-d2-5s
+  - o500-d3-3s
+receivers: [boosted, power_saving, boosted_lna]
+simulation:
+  runs: 8
+  dwell_s: 90
+  warmup_s: 30
+  seed: 1
