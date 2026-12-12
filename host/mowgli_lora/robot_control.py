@@ -13,29 +13,23 @@ import math
 from tools.lora_usb import application
 
 from .metrics import Metrics
-
-MSM_FIRST_TYPE, MSM_LAST_TYPE = 1071, 1137
+from .rtcm import parse_msm_header
 
 
 def msm_multiple_message_bit(raw: bytes) -> int | None:
     """Return RTCM DF393 for a structurally complete MSM frame, else ``None``.
 
-    The MSM header is DF002 (12 bits), DF003 (12), a 30-bit epoch time
-    (GLONASS: 3-bit day plus 27-bit time) and then DF393, i.e. payload bit 54.
-    Deliberately self-contained; ``rtcm.py`` gains an equivalent helper in a
-    parallel change and the two should be deduplicated.
+    The length check guards against a truncated frame; the header itself is
+    parsed by :func:`rtcm.parse_msm_header`, the base-side epoch tracker's
+    parser, so both ends read the multiple-message bit the same way.
     """
     if len(raw) < 13 or raw[0] != 0xD3 or raw[1] & 0xFC:
         return None
     payload_length = ((raw[1] & 0x03) << 8) | raw[2]
-    if payload_length < 7 or len(raw) != payload_length + 6:
+    if len(raw) != payload_length + 6:
         return None
-    message_type = int.from_bytes(raw[3:5], "big") >> 4
-    if not MSM_FIRST_TYPE <= message_type <= MSM_LAST_TYPE:
-        return None
-    if not 1 <= message_type % 10 <= 7:
-        return None
-    return (raw[9] >> 1) & 1
+    header = parse_msm_header(raw)
+    return None if header is None else int(header.multiple_message)
 
 
 class UplinkWindow:

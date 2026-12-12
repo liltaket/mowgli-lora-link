@@ -590,6 +590,7 @@ class ModemTransportTest(unittest.TestCase):
     def test_radio_config_is_fetched_once_after_hello_within_command_window(self):
         serial, modem = self._band_p_modem()
         self.assertEqual(2, modem.profile_id)
+        self.assertEqual("P_SF5_BW250", modem.profile_name)
         self.assertEqual(self.BAND_P_CAPS, modem.capabilities)
         # The one-command window is busy until RADIO_CONFIG arrives.
         self.assertFalse(modem.ready_for_send)
@@ -672,6 +673,7 @@ class ModemTransportTest(unittest.TestCase):
         serial, modem = self._band_p_modem()
         modem._restart_host_session("test")
         self.assertIsNone(modem.profile_id)
+        self.assertIsNone(modem.profile_name)
         self.assertIsNone(modem.radio_config)
         hello = next(iter(modem.pending))
         serial.input.extend(

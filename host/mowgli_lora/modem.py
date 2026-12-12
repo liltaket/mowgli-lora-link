@@ -68,6 +68,13 @@ class ModemTransport:
         self.metrics.set("modem_profile_blocked", 0)
 
     @property
+    def profile_name(self) -> str | None:
+        """Name of the profile INFO reported, or ``None`` before INFO."""
+        if self.profile_id is None:
+            return None
+        return protocol.PROFILE_NAMES.get(self.profile_id, "unknown")
+
+    @property
     def profile_allowed(self) -> bool:
         """False once INFO reported a profile outside ``allowed_profiles``.
 
