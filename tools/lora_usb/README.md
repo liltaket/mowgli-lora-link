@@ -111,6 +111,7 @@ python3 -m tools.lora_usb.rf_budget --list-scenarios
 python3 -m tools.lora_usb.rf_budget --scenario msm4-4c --plan p-sf6-bw250   # profile 3
 python3 -m tools.lora_usb.rf_budget --rtcm-recording base.mlr --antenna-gain-dbi 3
 python3 -m tools.lora_usb.rf_budget --rtcm-recording base.mlr --filter msm4  # after the base filter
+python3 -m tools.lora_usb.rf_budget --rtcm-recording base.mlr --filter-config base.yaml  # a base config's rtcm.filter
 python3 -m tools.lora_usb.rf_budget --polite-access --scenario msm4-4c   # LBT+AFA plan B
 python3 -m tools.lora_usb.rf_budget --range --base-height-m 3            # link budget
 ```

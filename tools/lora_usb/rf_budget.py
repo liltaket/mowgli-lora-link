@@ -364,10 +364,11 @@ def load_recording(
         message_type = int.from_bytes(raw[3:5], "big") >> 4
         source_bytes += len(raw)
         if flt is not None:
-            frame = RtcmFrame(raw, message_type, timestamp / 1e9)
-            if not flt.decide(frame).forward:
+            decision = flt.decide(RtcmFrame(raw, message_type, timestamp / 1e9))
+            if not decision.forward:
                 dropped[message_type] += 1
                 continue
+            raw = decision.frame.raw  # may be re-encoded smaller
         forwarded[message_type] += 1
         kept.append(RtcmMessage(message_type, len(raw), duration))
     summary = {
@@ -750,6 +751,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="apply the base-side RTCM filter preset to --rtcm-recording first",
     )
     parser.add_argument(
+        "--filter-config",
+        type=Path,
+        help="apply rtcm.filter of a base configuration file to --rtcm-recording",
+    )
+    parser.add_argument(
         "--no-msm7-fallback",
         action="store_true",
         help="with --filter msm4: never forward MSM7 in place of a missing MSM4",
@@ -863,6 +869,14 @@ def main(argv=None) -> int:
     if args.filter != "none" and not args.rtcm_recording:
         print("--filter needs --rtcm-recording", file=sys.stderr)
         return 2
+    if args.filter_config and not args.rtcm_recording:
+        print("--filter-config needs --rtcm-recording", file=sys.stderr)
+        return 2
+    if args.filter_config and (args.filter != "none" or args.no_msm7_fallback):
+        print(
+            "--filter-config replaces --filter and --no-msm7-fallback", file=sys.stderr
+        )
+        return 2
     if args.host_overhead_ms < 0:
         print("--host-overhead-ms must be non-negative", file=sys.stderr)
         return 2
@@ -874,6 +888,19 @@ def main(argv=None) -> int:
             if args.filter == "none"
             else FilterConfig(args.filter, msm7_fallback=not args.no_msm7_fallback)
         )
+        if args.filter_config:
+            from host.mowgli_lora.config import load
+
+            try:
+                service_config = load(args.filter_config)
+            except (OSError, TypeError, ValueError) as exc:
+                print(f"{args.filter_config}: {exc}", file=sys.stderr)
+                return 2
+            if service_config.role != "base":
+                print("--filter-config needs a base configuration", file=sys.stderr)
+                return 2
+            if service_config.rtcm_filter.enabled:
+                config = service_config.rtcm_filter
         messages, _, recording = load_recording(args.rtcm_recording, config)
     else:
         scenario = next(s for s in RTCM_SCENARIOS if s.key == args.scenario)

@@ -408,6 +408,54 @@ class FilteredRecordingTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(2, main(["--filter", "msm4"]))
 
+    def test_filter_config_sizes_the_thinned_and_rewritten_frames(self):
+        from host.tests.rtcm_builders import epoch_field, observation_frame
+
+        cells = [
+            (satellite, signal) for satellite in range(1, 11) for signal in (2, 10)
+        ]
+        types = (1074, 1124)
+        with tempfile.TemporaryDirectory() as directory:
+            recording = Path(directory) / "base.mlr"
+            with recording.open("wb") as output:
+                output.write(b"MLR1")
+                for second in range(20):
+                    for index, message_type in enumerate(types):
+                        raw = observation_frame(
+                            message_type,
+                            cells,
+                            epoch_raw=epoch_field(message_type, second * 1000),
+                            multiple_message=int(index == 0),
+                        )
+                        stamp = second * 1_000_000_000 + index
+                        output.write(struct.pack(">QH", stamp, len(raw)) + raw)
+            config = Path(directory) / "base.yaml"
+            config.write_text(
+                "role: base\nmodem: {device: /dev/serial/by-id/usb-test}\n"
+                "rtcm:\n  input: {type: stdin}\n"
+                "  filter: {preset: msm4, epoch_interval_s: 2, max_satellites: 4}\n"
+            )
+            from host.mowgli_lora.config import load
+
+            kept, _, summary = load_recording(recording, load(config).rtcm_filter)
+            self.assertEqual({1074: 10, 1124: 10}, summary["forwarded_by_type"])
+            # 4 of 10 satellites, 8 of 20 cells: header, mask, data and CRC.
+            size = 3 + (169 + 8 + 4 * 18 + 8 * 48 + 7) // 8 + 3
+            self.assertEqual({size}, {message.frame_bytes for message in kept})
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                arguments = ["--rtcm-recording", str(recording), "--json"]
+                self.assertEqual(0, main([*arguments, "--filter-config", str(config)]))
+            self.assertTrue(json.loads(output.getvalue()))
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(2, main(["--filter-config", str(config)]))
+                for extra in (
+                    ["--filter-config", str(config), "--filter", "msm4"],
+                    ["--filter-config", str(config), "--no-msm7-fallback"],
+                    ["--filter-config", str(Path(directory) / "missing.yaml")],
+                ):
+                    self.assertEqual(2, main([*arguments, *extra]), extra)
+
 
 class RangeOptionTests(unittest.TestCase):
     def test_receive_gain_adds_range_and_transmit_gain_does_not(self):

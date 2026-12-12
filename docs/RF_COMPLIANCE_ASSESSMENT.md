@@ -215,8 +215,10 @@ Risks that must be measured before relying on band P:
 
 - **Band O (869.4–869.65 MHz, 10 %, up to 500 mW).** BW250 cannot fit
   because the OBW limit is exactly 250 kHz. BW125 carries only about 135 B/s
-  within 10 %, which means the dual-band, every-5-s diet. It is useful only
-  if more range is needed and correction quality can be traded away.
+  within 10 %, which means the dual-band, every-5-s diet; the base filter can
+  [produce such diets](../host/README.md#thinning-for-lower-capacity-radio-profiles).
+  It is useful only if more range is needed and correction quality can be
+  traded away.
   [docs/research/RANGE_OPTIONS.md](research/RANGE_OPTIONS.md) works this out:
   satellite caps, 2–5 s intervals, the 865–868 MHz data-network lane (§140),
   and the free gains from antenna height and Rx boosted gain.

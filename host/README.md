@@ -111,8 +111,8 @@ rtcm:
 Preset `msm4` forwards MSM4 1074/1084/1094/1124 every epoch; 1005, 1006, 1033
 and 1230 at most every 10 s; and drops the ephemerides (1019, 1020, 1042,
 1044, 1045, 1046), SBAS/QZSS/NavIC MSMs and every other type. Rate limits use
-the source receive time of each frame, and forwarded frames are never
-modified. With `msm7_fallback`, a constellation that has had no MSM4 for
+the source receive time of each frame, and the preset never modifies a
+forwarded frame. With `msm7_fallback`, a constellation that has had no MSM4 for
 `msm7_fallback_after_s` seconds (counted from its first frame at start-up) has
 its MSM7 forwarded instead, and the filter switches back as soon as its MSM4
 returns. While any fallback is active `/healthz` carries a
@@ -141,6 +141,75 @@ parser (`parse_msm_header`, RTCM 10403.x layout) and `EpochTracker`; nothing
 transmits on that signal yet. To see what a real capture costs after
 filtering, use `python3 -m tools.lora_usb.rf_budget --rtcm-recording FILE
 --filter msm4`.
+
+### Thinning for lower-capacity radio profiles
+
+A preset can be cut down further. All four settings are off by default and
+need a preset:
+
+```yaml
+rtcm:
+  filter:
+    preset: msm4
+    epoch_interval_s: 3
+    constellations: [GPS, Galileo, BeiDou]
+    signals:
+      GPS: [1C, 2W, 2L]
+      Galileo: [1C, 7Q]
+      BeiDou: [2I, 7I]
+    max_satellites: 8          # or per constellation: {GPS: 10, BeiDou: 8}
+```
+
+- **`epoch_interval_s`** (at most 10, a divisor of one day) forwards an MSM
+  epoch only when its GNSS time is a multiple of it, within 10 ms. All
+  constellations of an epoch are kept or dropped together. GLONASS times are
+  converted with GPS − UTC = 18 s, which a new leap second would change. Other
+  messages keep their own `min_interval_s`. Do not use `min_interval_s` on MSM
+  types to thin epochs: it is timed on arrival and can split one.
+- **`constellations`** drops the MSMs of every other constellation. Without
+  GLONASS, 1230 is of no use: add `types: {1230: {action: drop}}`.
+- **`signals`** keeps the listed signals, as RINEX codes or MSM signal IDs
+  (1..32); a constellation that is not listed keeps all of its signals. List
+  every code your receiver may send for a band: a signal that is not listed is
+  removed, and a constellation left with none disappears
+  (`rtcm_filter_dropped_empty`).
+- **`max_satellites`** keeps the satellites with the highest mean C/N0 over the
+  kept signals. The choice is made anew each epoch, so satellites close to the
+  cap can alternate; check fix stability on the rover.
+
+`signals` and `max_satellites` re-encode MSM4 and MSM7 with a new length and
+CRC. A frame is rewritten only when something is removed from it, the header
+is preserved, and every kept value is copied bit for bit. Other MSM levels
+pass unchanged (`rtcm_filter_unshaped_frames`).
+
+The rover and the robot's uplink window need to know when an epoch is
+complete. If the dropped MSM is the one that ends the receiver's epoch
+(multiple-message bit clear; often BeiDou, sent last), an MSM with no
+satellites is sent in its place: 28 bytes, one more short packet per epoch,
+about 23 ms at SF5/BW250, or roughly a fifth on top of a GPS + Galileo diet.
+pyrtcm parses such a message and RTKLIB's decoder source accepts it; no GNSS
+receiver has been tested with it, or with re-encoded frames.
+
+Metrics: `rtcm_filter_decimated_epochs`, `rtcm_filter_reencoded_frames`,
+`rtcm_filter_dropped_satellites`, `rtcm_filter_dropped_cells`,
+`rtcm_filter_epoch_end_frames` and
+`rtcm_filter_dropped_{constellation,decimated,empty}`. The starvation window
+grows by `epoch_interval_s`, and with any of these settings MSMs that arrive
+while no observation goes out also count as starved.
+
+To size a diet, record the real receiver, then apply a copy of the base
+configuration to the recording with the same code the base runs:
+
+```bash
+timeout 1800 nc <GNSS_HOST> <GNSS_PORT> | mowgli-lora-rtcm-record base.mlr
+python3 -m tools.lora_usb.rf_budget --rtcm-recording base.mlr \
+  --filter-config base.yaml --plan p-sf6-bw250
+```
+
+The report gives the RTCM rate before and after, and the airtime for the plan.
+There are no plans for SF7/SF8 or band O: multiply the rate by
+`epoch_interval_s` and compare the bytes per epoch with the diets in
+[the range options study](../docs/research/RANGE_OPTIONS.md#what-the-corrections-weigh).
 
 ## Soak test (two modems on one host)
 

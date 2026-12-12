@@ -338,11 +338,13 @@ The RTK question can be answered with the GNSS receivers alone:
 
 **Base host**
 
-- Epoch-aligned decimation, choosing epochs by GNSS time. Today's per-type
+Now available as `rtcm.filter` settings, off by default; see
+[host/README.md](../../host/README.md#thinning-for-lower-capacity-radio-profiles).
+
+- Epoch-aligned decimation, choosing epochs by GNSS time. A per-type
   `min_interval_s` can drift between constellations of the same epoch.
-- An MSM re-encoder that drops signals and caps satellites by CNR. Today's
-  filter only forwards original frames, so this changes the byte-exact
-  guarantee: the robot receives valid but different frames.
+- An MSM re-encoder that drops signals and caps satellites by CNR. It gives up
+  the byte-exact guarantee: the robot receives valid but different frames.
 
 **Robot**
 
