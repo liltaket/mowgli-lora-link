@@ -2,7 +2,7 @@ import socket
 import time
 import unittest
 
-from host.mowgli_base.lora_client import LoraClient, LoraPoller
+from host.mowgli_base.lora_client import LoraClient, LoraPoller, normalize_status
 from tools.base_bench.fake_lora_api import FakeLoraApi
 
 
@@ -28,6 +28,8 @@ class LoraClientTest(unittest.TestCase):
         self.assertTrue(status["available"])
         self.assertEqual("eu868-869p85-sf5-bw250", status["modem"]["profile_name"])
         self.assertEqual(-88, status["robot_link"]["rssi_dbm"])
+        # A band P modem has no airtime governor.
+        self.assertIsNone(status["modem"]["airtime_warmup_remaining_ms"])
         self.assertNotIn("extra", status)
         telemetry = client.telemetry()
         self.assertTrue(telemetry["available"])
@@ -35,6 +37,16 @@ class LoraClientTest(unittest.TestCase):
         self.assertIsNone(telemetry["telemetry"]["emergency"])
         self.assertNotIn("unexpected", telemetry["telemetry"])
         self.assertTrue(client.healthz()["healthy"])
+
+    def test_airtime_fields_of_a_band_o_modem_pass_through(self):
+        modem = {
+            "airtime_budget_ms": 324_000,
+            "airtime_used_ms": 324_000,
+            "airtime_remaining_ms": 0,
+            "airtime_warmup_remaining_ms": 1_200_000,
+        }
+        status = normalize_status({"modem": modem})
+        self.assertEqual(modem, {k: status["modem"][k] for k in modem})
 
     def test_command_lifecycle(self):
         client = self.start(step_s=0.05)

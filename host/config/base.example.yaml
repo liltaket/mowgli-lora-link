@@ -8,6 +8,8 @@ radio:
   # Modem radio profiles this host may transmit on (INFO profile_id):
   # 2 = P_SF5_BW250, 3 = P_SF6_BW250 (band P, 869.850 MHz). Profile 1 is the
   # retired 868.3 MHz bench profile; do not add it for continuous operation.
+  # 4 = O_SF5_BW125 (band O, 869.525 MHz, up to 500 mW, 10 % airtime) is
+  # opt-in: allow it only after checking the e.r.p. of the band O image.
   allowed_profiles: [2, 3]
 rtcm:
   input:

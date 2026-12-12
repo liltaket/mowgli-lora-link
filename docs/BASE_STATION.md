@@ -303,7 +303,7 @@ The LoRa service contract the page is written against, on `127.0.0.1:9608`:
 | Endpoint | Response |
 | --- | --- |
 | `GET /healthz` | Existing health JSON |
-| `GET /v1/status` | `{modem{connected, radio_ready, profile_id, profile_name}, rtcm{source_connected, frames_sent, bytes_per_s, last_frame_age_s}, robot_link{last_rx_age_s, rssi_dbm, snr_db}}`, unknown values `null` |
+| `GET /v1/status` | `{modem{connected, radio_ready, profile_id, profile_name, airtime_budget_ms, airtime_used_ms, airtime_remaining_ms, airtime_warmup_remaining_ms}, rtcm{source_connected, frames_sent, bytes_per_s, last_frame_age_s}, robot_link{last_rx_age_s, rssi_dbm, snr_db}}`, unknown values `null` (the airtime fields stay `null` unless the modem runs the band O image; the web page shows them under the radio) |
 | `GET /v1/robot/telemetry` | `{"available", "age_s", "telemetry"}` with `battery_mv, battery_percent, latitude, longitude, speed_m_s, fix_type, satellites, rtcm_age_ms, state, emergency` (all nullable) |
 | `POST /v1/robot/commands` | `{"command": "stop" \| "home" \| "start"}` with `Authorization: Bearer <token>` → 202 `{"id", "command", "state": "pending"}`, 401 `{"error": "unauthorized"}`, 403 `{"error": "commands_disabled"}`, 400 `{"error": "command_not_allowed"}` |
 | `GET /v1/robot/commands/<id>` | `{"id", "command", "state", "result", "created_at", "updated_at"}`, state one of `pending, sent, acked, rejected, expired, failed` |
@@ -385,6 +385,70 @@ Suggestions for the Mowgli Connect project (not changed here):
   a base station from a mower.
 - Document that the generic profile has no WebSocket throttle and that quick
   tunnels cannot carry server-sent events.
+
+## Optional: the band O lane
+
+The default link uses band P (869.85 MHz, 5 mW e.r.p., no airtime limit). The
+band O lane (869.525 MHz, up to 500 mW e.r.p., at most 10 % airtime per hour
+and transmitter) trades correction rate for range. Why and how far are in
+[the range options study](research/RANGE_OPTIONS.md),
+[the legal foundation](research/LEGAL_FOUNDATION.md) and
+[the link simulation](research/RF_SIMULATION.md). Nothing on this lane has
+been flashed or measured yet. Before switching:
+
+1. **Both modems run the band O image.** Build `modem_band_o` with the
+   antenna and cable you will use declared, so its e.r.p. guard checks the
+   real setup ([firmware README](../firmware/lora_radio/README.md#band-o-build)).
+   Both ends of a link must run the same profile.
+2. **Both hosts allow profile 4**, in `base.yaml` and in the robot's
+   `robot.yaml`:
+
+   ```yaml
+   radio:
+     allowed_profiles: [4]
+   ```
+
+   A modem that reports profile 4 without the airtime governor is never used.
+3. **The corrections are thinned to fit the budget.** Full MSM4 from four
+   constellations every second needs about 43 % airtime at SF5/BW125, five
+   times the modem's 9 % budget. Three constellations with at most 10
+   satellites each every 5 s needs about 7.6 % in the planning model, for
+   example in `base.yaml`:
+
+   ```yaml
+   rtcm:
+     filter:
+       preset: msm4
+       epoch_interval_s: 5
+       constellations: [GPS, Galileo, BeiDou]
+       max_satellites: 10
+   ```
+
+   GPS + Galileo every 3 s also fits, but at 8.4–8.9 % it leaves little
+   margin under the budget.
+
+   Record the real receiver and check the result against the band O plan
+   before using it. The robot's telemetry at its default `interval_s: 2.0` is
+   0.5 Hz:
+
+   ```bash
+   timeout 1800 nc 127.0.0.1 2101 | mowgli-lora-rtcm-record base.mlr
+   python3 -m tools.lora_usb.rf_budget --rtcm-recording base.mlr \
+     --filter-config /etc/mowgli-lora/base.yaml --plan o-bw125 --telemetry-hz 0.5
+   ```
+
+   The base airtime should stay well under the modem's 9 % budget. The
+   offline sizing counts an extra empty MSM per epoch where the live base
+   usually clears a bit instead, so it is an upper bound.
+4. **The robot accepts sparser corrections.** Raise the robot's RTCM
+   activity timeout above the epoch interval, as described in
+   [what the robot tolerates](MOWGLI_INTEGRATION.md#sparser-corrections-what-the-robot-tolerates).
+
+The web page then shows the airtime used in the last hour against the budget.
+The modem keeps its airtime ledger in flash, so after a reset it carries on
+from the last record. Only without a usable record (the first boot of the
+image, erased flash, or a build with another budget) does it wait an hour
+before it transmits; the page shows how long is left.
 
 ## Running 24/7
 

@@ -296,7 +296,8 @@ two-ray at 10 dB margin for three height pairs [E].
 
 - The SX1262 resets to "Rx Power Saving gain" (register 0x08AC = 0x94).
 - RadioLib 7.7.1 enables boosted gain only when `setRxBoostedGainMode(true)` is
-  called, and the firmware does not call it.
+  called. The firmware did not call it when this note was written; every
+  profile now does.
 - The datasheet sensitivity figures, which the model reproduces, are specified
   in boosted gain. The datasheet lists −137 dBm (boosted) against −133 dBm
   (power saving) at SF12/BW125. Those two rows also differ in RF path
@@ -331,13 +332,16 @@ The RTK question can be answered with the GNSS receivers alone:
 
 ## What the band O lane would take
 
-**Firmware**
+**Firmware** (now built as profile 4, `modem_band_o`; see
+[the firmware README](../../firmware/lora_radio/README.md#band-o-build))
 
 - A band O profile at 869.525 MHz, SF5/BW125.
 - A per-profile e.r.p. guard, with 500 mW for this profile instead of the
   build-wide 5 mW.
 - An airtime governor in the modem that enforces ≤10 % over any rolling hour
   (target 9 %) and reports the remaining budget, so no host bug can exceed it.
+  A write-ahead ledger in flash carries its airtime across resets; without a
+  usable record (first boot of the image) it transmits nothing for an hour.
 
 **Base host**
 

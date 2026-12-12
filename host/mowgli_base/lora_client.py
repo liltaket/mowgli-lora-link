@@ -50,7 +50,16 @@ TELEMETRY_FIELDS = (
     "emergency",
 )
 STATUS_FIELDS = {
-    "modem": ("connected", "radio_ready", "profile_id", "profile_name"),
+    "modem": (
+        "connected",
+        "radio_ready",
+        "profile_id",
+        "profile_name",
+        "airtime_budget_ms",
+        "airtime_used_ms",
+        "airtime_remaining_ms",
+        "airtime_warmup_remaining_ms",
+    ),
     "rtcm": ("source_connected", "frames_sent", "bytes_per_s", "last_frame_age_s"),
     "robot_link": ("last_rx_age_s", "rssi_dbm", "snr_db"),
 }

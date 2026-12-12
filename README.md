@@ -101,12 +101,18 @@ The firmware default is Swedish SRD band P (PTSFS 2025:1 section 148):
 duty-cycle or listen-before-talk requirement. Profile id 2 (`modem`) is SF5;
 profile id 3 (`modem_range`) is SF6 for about 2.5 dB more sensitivity at about
 1.9x the airtime. Profile id 1, the old 868.3 MHz / 500 kHz bench profile, is
-reserved and no longer built.
+reserved and no longer built. Profile id 4 (`modem_band_o`) is an opt-in band O
+build (section 146: 869.525 MHz, 125 kHz, SF5, up to 500 mW e.r.p. and 10 %
+duty cycle) whose modem refuses to transmit more than its hourly airtime
+budget, and keeps a ledger of it in flash across resets; hosts use it only
+when `radio.allowed_profiles` includes 4 (see the
+[firmware README](firmware/lora_radio/README.md#band-o-build)).
 
 Two guards enforce this by construction. The firmware refuses to build when the
 e.r.p. computed from `MOWGLI_LORA_TX_POWER_DBM`, `MOWGLI_LORA_ANTENNA_GAIN_CDBI`
-and `MOWGLI_LORA_CABLE_LOSS_CDB` exceeds 5 mW, or when the nominal channel edges
-leave 869.7-870.0 MHz ([HARDWARE.md](docs/HARDWARE.md)). The host services read
+and `MOWGLI_LORA_CABLE_LOSS_CDB` exceeds the band's limit (5 mW in band P,
+500 mW in band O), or when the nominal channel edges leave the band
+([HARDWARE.md](docs/HARDWARE.md)). The host services read
 the modem's profile and refuse to transmit unless it is in
 `radio.allowed_profiles` (default `[2, 3]`); `/healthz` then returns 503 with
 reason `radio_profile_not_allowed`. The bench tools refuse profile 1 unless

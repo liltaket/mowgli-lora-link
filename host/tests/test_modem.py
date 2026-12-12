@@ -713,6 +713,244 @@ class ModemTransportTest(unittest.TestCase):
         modem.pending.clear()
         self.assertTrue(modem.ready_for_send)
 
+    BAND_O_CAPS = 0x77  # band P capabilities plus the airtime governor
+
+    def _airtime_payload(self, **changes):
+        fields = {
+            "window_s": 3600,
+            "bucket_s": 10,
+            "limit_ms": 360_000,
+            "budget_ms": 324_000,
+            "used_ms": 24_000,
+            "remaining_ms": 300_000,
+            "warmup_remaining_ms": 0,
+            "refused": 0,
+            "overruns": 0,
+            "charged_total_ms": 24_000,
+        }
+        fields.update(changes)
+        return protocol.encode_airtime(protocol.AirtimeStatus(**fields))
+
+    def _band_o_modem(self, allowed=(4,), capabilities=BAND_O_CAPS):
+        serial = FakeSerial()
+        modem = ModemTransport(
+            "/dev/serial/by-id/test",
+            Metrics(),
+            serial_factory=lambda *_args, **_kwargs: serial,
+            allowed_profiles=allowed,
+        )
+        modem.tick()
+        modem._last_diagnostics = time.monotonic()
+        serial.input.extend(
+            self._info(modem.session, 1, 11, profile=4, capabilities=capabilities)
+        )
+        modem.tick()
+        return serial, modem
+
+    def _answer(self, serial, modem, msg_type, payload):
+        sequence = next(iter(modem.pending))
+        serial.input.extend(
+            protocol.encode_frame(msg_type, modem.session, sequence, payload)
+        )
+        modem.tick()
+        return sequence
+
+    def test_band_o_modem_reports_airtime_after_radio_config(self):
+        serial, modem = self._band_o_modem()
+        self.assertTrue(modem.airtime_governed)
+        self.assertTrue(modem.profile_allowed)
+        self.assertEqual("O_SF5_BW125", modem.profile_name)
+        serial.output.clear()
+        self._answer(serial, modem, protocol.RADIO_CONFIG, self._radio_config_payload())
+        sent = protocol.StreamDecoder().feed(bytes(serial.output))
+        self.assertEqual([protocol.GET_AIRTIME], [f.msg_type for f in sent])
+        self.assertFalse(modem.ready_for_send)
+        self._answer(serial, modem, protocol.AIRTIME, self._airtime_payload())
+        self.assertTrue(modem.ready_for_send)
+        self.assertEqual(300_000, modem.airtime.remaining_ms)
+        snapshot = modem.metrics.snapshot()
+        self.assertEqual(1, snapshot["modem_airtime_governed"])
+        self.assertEqual(324_000, snapshot["modem_airtime_budget_ms"])
+        self.assertEqual(24_000, snapshot["modem_airtime_used_ms"])
+        self.assertEqual(300_000, snapshot["modem_airtime_remaining_ms"])
+        self.assertEqual(0, snapshot["modem_profile_blocked"])
+        # Idle polls alternate: AIRTIME every AIRTIME_POLL_S, else diagnostics.
+        serial.output.clear()
+        modem._last_airtime = time.monotonic() - modem.AIRTIME_POLL_S - 1
+        modem._last_diagnostics = 0.0
+        modem.tick()
+        self.assertEqual(
+            [protocol.GET_AIRTIME], [typ for typ, _ in modem.pending.values()]
+        )
+        self._answer(
+            serial, modem, protocol.AIRTIME, self._airtime_payload(used_ms=30_000)
+        )
+        self.assertEqual(30_000, modem.metrics.snapshot()["modem_airtime_used_ms"])
+        modem.tick()
+        self.assertEqual(
+            [protocol.GET_DIAGNOSTICS], [typ for typ, _ in modem.pending.values()]
+        )
+
+    def test_airtime_ledger_fields_become_metrics(self):
+        serial, modem = self._band_o_modem()
+        self._answer(serial, modem, protocol.RADIO_CONFIG, self._radio_config_payload())
+        self._answer(serial, modem, protocol.AIRTIME, self._airtime_payload())
+        snapshot = modem.metrics.snapshot()
+        self.assertNotIn("modem_airtime_ledger_state", snapshot)
+        self.assertNotIn("modem_airtime_ledger_writes", snapshot)
+        modem._last_airtime = time.monotonic() - modem.AIRTIME_POLL_S - 1
+        modem.tick()
+        self._answer(
+            serial,
+            modem,
+            protocol.AIRTIME,
+            self._airtime_payload(
+                ledger_state=protocol.LEDGER_RESTORED,
+                ledger_reservation_ms=10_000,
+                ledger_writes=33,
+                ledger_write_failures=2,
+            ),
+        )
+        self.assertEqual(protocol.LEDGER_RESTORED, modem.airtime.ledger_state)
+        snapshot = modem.metrics.snapshot()
+        self.assertEqual(1, snapshot["modem_airtime_ledger_state"])
+        self.assertEqual(10_000, snapshot["modem_airtime_ledger_reservation_ms"])
+        self.assertEqual(33, snapshot["modem_airtime_ledger_writes"])
+        self.assertEqual(2, snapshot["modem_airtime_ledger_write_failures"])
+        self.assertEqual(24_000, snapshot["modem_airtime_used_ms"])
+
+    def test_band_p_modem_never_polls_airtime(self):
+        serial, modem = self._band_p_modem()
+        self._answer(serial, modem, protocol.RADIO_CONFIG, self._radio_config_payload())
+        modem._last_diagnostics = 0.0
+        modem.tick()
+        sent = [f.msg_type for f in protocol.StreamDecoder().feed(bytes(serial.output))]
+        self.assertNotIn(protocol.GET_AIRTIME, sent)
+        self.assertIn(protocol.GET_DIAGNOSTICS, sent)
+        self.assertIsNone(modem.airtime)
+        self.assertNotIn("modem_airtime_hold", modem.metrics.snapshot())
+
+    def test_band_o_profile_without_governor_is_never_used(self):
+        for allowed in ((4,), None):
+            serial, modem = self._band_o_modem(
+                allowed=allowed, capabilities=self.BAND_P_CAPS
+            )
+            modem.pending.clear()
+            self.assertTrue(modem.governor_missing)
+            self.assertFalse(modem.profile_allowed)
+            self.assertFalse(modem.ready_for_send)
+            serial.output.clear()
+            self.assertIsNone(modem.send_air(b"rtcm"))
+            self.assertEqual(b"", bytes(serial.output))
+            snapshot = modem.metrics.snapshot()
+            self.assertEqual(1, snapshot["modem_profile_blocked"])
+            self.assertEqual(1, snapshot["radio_profile_governor_missing"])
+            self.assertFalse(health_for_role(modem.metrics, "robot")[0])
+
+    def test_band_o_is_not_allowed_by_default_profiles(self):
+        _, modem = self._band_o_modem(allowed=(2, 3))
+        self.assertFalse(modem.governor_missing)
+        self.assertFalse(modem.profile_allowed)
+        self.assertEqual(1, modem.metrics.snapshot()["radio_profile_not_allowed"])
+
+    def test_airtime_refusal_keeps_the_session_and_pauses_sends(self):
+        serial, modem = self._band_o_modem()
+        self._answer(serial, modem, protocol.RADIO_CONFIG, self._radio_config_payload())
+        self._answer(serial, modem, protocol.AIRTIME, self._airtime_payload())
+        session = modem.session
+        sequence = modem.send_air(b"rtcm")
+        self.assertIsNotNone(sequence)
+        serial.input.extend(
+            protocol.encode_frame(
+                protocol.ERROR,
+                session,
+                sequence,
+                struct.pack(
+                    ">HhB",
+                    protocol.ERROR_CODE_AIRTIME_EXHAUSTED,
+                    120,
+                    protocol.RADIO_SEND,
+                ),
+            )
+        )
+        modem.tick()
+        self.assertEqual([(sequence, False)], modem.take_tx_outcomes())
+        self.assertEqual(session, modem.session)
+        self.assertTrue(modem.handshake_complete)
+        self.assertTrue(modem.radio_ready)
+        self.assertTrue(modem.airtime_hold)
+        self.assertFalse(modem.ready_for_send)
+        serial.output.clear()
+        self.assertIsNone(modem.send_air(b"rtcm"))
+        self.assertEqual(b"", bytes(serial.output))
+        snapshot = modem.metrics.snapshot()
+        self.assertEqual(1, snapshot["radio_send_airtime_refused"])
+        self.assertEqual(1, snapshot["radio_send_airtime_hold"])
+        self.assertEqual(120, snapshot["modem_airtime_retry_after_s"])
+        self.assertEqual(1, snapshot["modem_airtime_hold"])
+        self.assertNotIn("modem_errors", snapshot)
+        healthy, checks = health_for_role(modem.metrics, "robot")
+        self.assertTrue(healthy, checks)
+        # The refusal triggers a fresh budget report.
+        self.assertEqual(
+            [protocol.GET_AIRTIME], [typ for typ, _ in modem.pending.values()]
+        )
+        self._answer(
+            serial,
+            modem,
+            protocol.AIRTIME,
+            self._airtime_payload(used_ms=324_000, remaining_ms=0, refused=1),
+        )
+        self.assertEqual(0, modem.metrics.snapshot()["modem_airtime_remaining_ms"])
+        self.assertEqual(1, modem.metrics.snapshot()["modem_airtime_refused"])
+        # The pause is capped, then sends resume on the same session.
+        remaining = modem._airtime_hold_until - time.monotonic()
+        self.assertLessEqual(remaining, modem.AIRTIME_HOLD_MAX_S)
+        modem._airtime_hold_until = time.monotonic() - 0.01
+        self.assertTrue(modem.ready_for_send)
+        self.assertIsNotNone(modem.send_air(b"rtcm"))
+        self.assertEqual(session, modem.session)
+
+    def test_other_send_errors_still_count_as_modem_errors(self):
+        serial, modem = self._band_o_modem()
+        self._answer(serial, modem, protocol.RADIO_CONFIG, self._radio_config_payload())
+        self._answer(serial, modem, protocol.AIRTIME, self._airtime_payload())
+        sequence = modem.send_air(b"rtcm")
+        serial.input.extend(
+            protocol.encode_frame(
+                protocol.ERROR,
+                modem.session,
+                sequence,
+                struct.pack(">HhB", 8, -2, protocol.RADIO_SEND),
+            )
+        )
+        modem.tick()
+        self.assertEqual([(sequence, False)], modem.take_tx_outcomes())
+        self.assertFalse(modem.airtime_hold)
+        self.assertEqual(1, modem.metrics.snapshot()["modem_errors"])
+
+    def test_airtime_garbage_unexpected_and_timeout_do_not_wedge(self):
+        serial, modem = self._band_o_modem()
+        self._answer(serial, modem, protocol.RADIO_CONFIG, self._radio_config_payload())
+        self._answer(serial, modem, protocol.AIRTIME, b"short")
+        self.assertIsNone(modem.airtime)
+        self.assertEqual(1, modem.metrics.snapshot()["airtime_decode_failures"])
+        self.assertTrue(modem.ready_for_send)
+        serial.input.extend(
+            protocol.encode_frame(
+                protocol.AIRTIME, modem.session, 99, self._airtime_payload()
+            )
+        )
+        modem.tick()
+        self.assertEqual(1, modem.metrics.snapshot()["usb_unexpected_airtime"])
+        modem._last_airtime = 0.0
+        modem.tick()
+        sequence = next(iter(modem.pending))
+        modem.pending[sequence] = (protocol.GET_AIRTIME, time.monotonic() - 10)
+        modem.tick()
+        self.assertEqual(1, modem.metrics.snapshot()["airtime_timeouts"])
+        self.assertNotIn(sequence, modem.pending)
+
     def test_blocked_state_clears_on_disconnect(self):
         _, modem = self._band_p_modem(allowed=(2,), profile=3)
         self.assertEqual(1, modem.metrics.snapshot()["modem_profile_blocked"])

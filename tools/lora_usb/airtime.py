@@ -93,6 +93,8 @@ class LoRaPhy:
 FIRMWARE_PHY = LoRaPhy(spreading_factor=5, bandwidth_hz=250_000)
 #: Profile 3 (`modem_range` env, `P_SF6_BW250`): same channel, SF6.
 FIRMWARE_PHY_RANGE = LoRaPhy(spreading_factor=6, bandwidth_hz=250_000)
+#: Profile 4 (`modem_band_o` env, `O_SF5_BW125`): band O, 869.525 MHz.
+FIRMWARE_PHY_BAND_O = LoRaPhy(spreading_factor=5, bandwidth_hz=125_000)
 #: Retired profile 1 (868.3 MHz bench profile, SF5/BW500); no longer built.
 LEGACY_BENCH_PHY = LoRaPhy(spreading_factor=5, bandwidth_hz=500_000)
 #: Profile used before PR #2; earlier recorded airtime estimates used it.

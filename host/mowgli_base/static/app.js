@@ -149,6 +149,25 @@ function yesNo(value) {
   return value === null || value === undefined ? ["unknown", null] : value ? ["yes", "ok"] : ["no", "fault"];
 }
 
+// Only a band O modem (with an airtime governor) reports a budget.
+function airtimeRows(modem) {
+  const budget = modem.airtime_budget_ms;
+  if (budget === null || budget === undefined) return [];
+  const used = modem.airtime_used_ms;
+  const remaining = modem.airtime_remaining_ms;
+  const warmup = modem.airtime_warmup_remaining_ms;
+  const share = budget > 0 && typeof used === "number" ? ` (${Math.round((100 * used) / budget)} %)` : "";
+  let tone = "ok";
+  if (remaining === 0) tone = "fault";
+  else if (typeof remaining === "number" && remaining < budget / 10) tone = "warn";
+  const usedS = typeof used === "number" ? used / 1000 : null;
+  const rows = [["Airtime, last hour", `${fmt(usedS, "s", 0)} of ${fmt(budget / 1000, "s", 0)}${share}`, tone]];
+  if (typeof warmup === "number" && warmup > 0) {
+    rows.push(["Waiting after a restart", `may transmit again in ${Math.ceil(warmup / 60000)} min`, "warn"]);
+  }
+  return rows;
+}
+
 function renderLora(lora) {
   const health = lora.health;
   const status = lora.status;
@@ -176,6 +195,7 @@ function renderLora(lora) {
     ["Modem connected", ...yesNo(status.modem.connected)],
     ["Radio ready", ...yesNo(status.modem.radio_ready)],
     ["Radio profile", fmt(status.modem.profile_name || status.modem.profile_id)],
+    ...airtimeRows(status.modem),
     ["Corrections sent", `${fmt(status.rtcm.frames_sent)} messages, ${fmt(status.rtcm.bytes_per_s, "bytes/s", 0)}`],
     ["Heard from robot", age(status.robot_link.last_rx_age_s)],
     ["Signal (RSSI / SNR)", `${fmt(status.robot_link.rssi_dbm, "dBm")} / ${fmt(status.robot_link.snr_db, "dB")}`],

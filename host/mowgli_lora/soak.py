@@ -64,6 +64,13 @@ def check_limits(
         raise SoakError("--duration-s is required and must be positive")
     if profile_id in profiles.BAND_P_PROFILE_IDS:
         return
+    if profile_id in profiles.DUTY_LIMITED_PROFILE_IDS:
+        raise SoakError(
+            f"modem reports profile {profile_id} ({profiles.describe(profile_id)}); "
+            "its airtime governor refuses sends beyond the duty-cycle budget and "
+            "sends nothing for an hour after a reset, so the soak needs a band-P "
+            "build"
+        )
     if profile_id == profiles.LEGACY_PROFILE_ID:
         if not allow_legacy:
             raise SoakError(

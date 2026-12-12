@@ -26,6 +26,17 @@ describes the profile it assessed, which is no longer built.
   measured: e.r.p., occupied bandwidth, band-edge and spurious emissions and
   frequency drift remain open (see "Remaining evidence"). The design targets
   the band-P conditions; no compliance is claimed.
+- Added later: all profiles enable SX1262 Rx boosted gain. An opt-in band O
+  build, profile 4 `O_SF5_BW125` (`modem_band_o`: 869.525 MHz, 125 kHz, SF5,
+  +22 dBm by default), has its own e.r.p. guard at 500 mW and an airtime
+  governor in the modem: at most 324 s (9 %) of transmission in any hour by
+  default, 350 s at most (the band allows 360 s, 10 %). A write-ahead ledger in flash carries the
+  airtime across resets, and without a usable record the modem transmits
+  nothing for the first hour after a reset. It refuses excess sends, and
+  sends whose ledger record could not be stored, with `AIRTIME_EXHAUSTED`.
+  Hosts use it only when `radio.allowed_profiles` includes 4. Its e.r.p. and
+  duty cycle on real traffic are not measured either. See
+  [firmware/lora_radio/README.md](../firmware/lora_radio/README.md#band-o-build).
 
 ## Verdict
 

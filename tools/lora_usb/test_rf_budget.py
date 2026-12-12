@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .airtime import (
     FIRMWARE_PHY,
+    FIRMWARE_PHY_BAND_O,
     FIRMWARE_PHY_RANGE,
     LEGACY_BENCH_PHY,
     LEGACY_BW250_PHY,
@@ -28,6 +29,8 @@ from .application import (
 from .duty_cycle import AirtimeBudget, max_window_usage
 from .mixed_bench import lora_airtime_s
 from .rf_budget import (
+    BAND_O_DEFAULT_CONDUCTED_DBM,
+    BAND_O_PHY,
     BAND_P_PHY,
     BAND_P_SF6_PHY,
     BANDS_SE,
@@ -105,7 +108,7 @@ class AirtimeTests(unittest.TestCase):
     def test_longest_packet_stays_well_inside_the_tx_watchdog(self):
         source = FIRMWARE.read_text()
         watchdog_s = int(re.search(r"TX_WATCHDOG_MS = (\d+);", source).group(1)) / 1000
-        for phy in (FIRMWARE_PHY, FIRMWARE_PHY_RANGE):
+        for phy in (FIRMWARE_PHY, FIRMWARE_PHY_RANGE, FIRMWARE_PHY_BAND_O):
             self.assertLess(phy.time_on_air_s(218), watchdog_s / 10)
 
     def test_fragment_sizes_match_the_real_fragmenter(self):
@@ -171,6 +174,54 @@ class RegulatoryArithmeticTests(unittest.TestCase):
             self.assertLessEqual(plan.emission.erp_mw, 5.0)
             # +4 dBm into a 2.15 dBi antenna is about 3 dB below 5 mW e.r.p.
             self.assertAlmostEqual(6.99 - plan.emission.erp_dbm, margin_db, delta=0.1)
+
+    def test_band_o_firmware_profile_fits_band_o_at_default_power(self):
+        plan = self.plan("o-bw125")
+        self.assertEqual(BAND_O_PHY, plan.emission.phy)
+        self.assertEqual(FIRMWARE_PHY_BAND_O, BAND_O_PHY)
+        self.assertEqual((5, 125_000), (BAND_O_PHY.spreading_factor, 125_000))
+        self.assertEqual(["O"], [b.key for b in bands_for(plan.emission)])
+        # +22 dBm into a 2.15 dBi antenna: about 158 mW, 5 dB below 500 mW.
+        self.assertEqual(22, BAND_O_DEFAULT_CONDUCTED_DBM)
+        self.assertAlmostEqual(plan.emission.erp_mw, 158.5, delta=0.1)
+        self.assertAlmostEqual(26.99 - plan.emission.erp_dbm, 4.99, delta=0.01)
+        band_o = next(band for band in BANDS_SE if band.key == "O")
+        self.assertAlmostEqual(max_conducted_dbm(band_o, 2.15), 26.99, places=2)
+        # BW250 does not fit band O at the same centre frequency.
+        wide = Emission(869.525e6, LoRaPhy(5, 250_000), 22)
+        self.assertNotIn("O", [b.key for b in bands_for(wide)])
+
+    def test_band_o_plan_matches_the_firmware_profile(self):
+        source = FIRMWARE.read_text()
+        self.assertRegex(
+            source,
+            r"MOWGLI_LORA_PROFILE_ID == 4\n[^\n]*\nconstexpr uint8_t SF = 5;\n"
+            r"constexpr uint32_t FREQ_HZ = 869525000UL, BW_HZ = 125000UL;",
+        )
+        band_o = source[source.index("#ifdef MOWGLI_LORA_BAND_O") :]
+        band_o = band_o[: band_o.index("#else")]
+        self.assertIn("ERP_LIMIT_CDBM = 2699;", band_o)
+        self.assertIn("DUTY_CYCLE_PERMILLE = 100;", band_o)
+        self.assertIn(
+            f"#define MOWGLI_LORA_DEFAULT_TX_POWER_DBM {BAND_O_DEFAULT_CONDUCTED_DBM}",
+            band_o,
+        )
+        plan = self.plan("o-bw125")
+        self.assertEqual(869_525_000, plan.emission.center_hz)
+        self.assertEqual(BAND_O_DEFAULT_CONDUCTED_DBM, plan.emission.conducted_dbm)
+
+    def test_band_o_lane_needs_the_rtcm_diet(self):
+        plan = self.plan("o-bw125")
+        light = next(s for s in RTCM_SCENARIOS if s.key == "msm4-3c-2f-5s")
+        report = assess(plan, rtcm_traffic(light.messages), telemetry_traffic(0.2))
+        self.assertTrue(report["base"]["bands"][0]["duty_ok"])
+        # Within the 10 % band limit but above the modem's default 9 % budget:
+        # the governor would refuse part of this stream.
+        self.assertGreater(report["base"]["airtime_fraction"], 0.09)
+        self.assertLess(report["base"]["airtime_fraction"], 0.10)
+        heavy = next(s for s in RTCM_SCENARIOS if s.key == "msm4-4c")
+        report = assess(plan, rtcm_traffic(heavy.messages), telemetry_traffic(0.2))
+        self.assertFalse(report["base"]["bands"][0]["duty_ok"])
 
     def test_current_live_traffic_exceeds_band_m(self):
         live = next(s for s in RTCM_SCENARIOS if s.key == "live")

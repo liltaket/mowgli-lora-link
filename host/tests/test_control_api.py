@@ -15,7 +15,7 @@ from host.mowgli_lora.control_api import (
 from host.mowgli_lora.metrics import Metrics, serve_metrics
 from host.mowgli_lora.service import BaseService
 from host.tests.test_service_integration import SimulatedRadio, SimulatedTransport
-from tools.lora_usb import application
+from tools.lora_usb import application, protocol
 
 TELEMETRY_KEYS = {
     "battery_mv",
@@ -107,6 +107,10 @@ class ApiHttpContractTest(unittest.TestCase):
                     "radio_ready": None,
                     "profile_id": None,
                     "profile_name": None,
+                    "airtime_budget_ms": None,
+                    "airtime_used_ms": None,
+                    "airtime_remaining_ms": None,
+                    "airtime_warmup_remaining_ms": None,
                 },
                 "rtcm": {
                     "source_connected": None,
@@ -143,6 +147,17 @@ class ApiHttpContractTest(unittest.TestCase):
             {"last_rx_age_s": 2.0, "rssi_dbm": -97.5, "snr_db": 6.25},
             document["robot_link"],
         )
+
+    def test_status_reports_the_airtime_budget_of_a_governed_modem(self):
+        self.transport.airtime = protocol.AirtimeStatus(
+            3600, 10, 360_000, 324_000, 24_000, 300_000, 120_000, 0, 0, 24_000
+        )
+        status, document = self.json("GET", "/v1/status")
+        self.assertEqual(200, status)
+        self.assertEqual(324_000, document["modem"]["airtime_budget_ms"])
+        self.assertEqual(24_000, document["modem"]["airtime_used_ms"])
+        self.assertEqual(300_000, document["modem"]["airtime_remaining_ms"])
+        self.assertEqual(120_000, document["modem"]["airtime_warmup_remaining_ms"])
 
     def test_robot_packets_update_link_metrics_and_telemetry(self):
         sample = application.TelemetryV2(battery_mv=24000, state_name="IDLE")

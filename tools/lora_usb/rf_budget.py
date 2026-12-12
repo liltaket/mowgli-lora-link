@@ -24,11 +24,20 @@ from .airtime import (
     LoRaPhy,
     rtcm_fragment_sizes,
 )
-from .profiles import BAND_P_PROFILE_ID, BAND_P_SF6_PROFILE_ID, PROFILE_PHY
+from .profiles import (
+    BAND_O_PROFILE_ID,
+    BAND_P_PROFILE_ID,
+    BAND_P_SF6_PROFILE_ID,
+    PROFILE_PHY,
+)
 
 #: Band P firmware profiles (INFO profile_id 2 and 3).
 BAND_P_PHY = PROFILE_PHY[BAND_P_PROFILE_ID]
 BAND_P_SF6_PHY = PROFILE_PHY[BAND_P_SF6_PROFILE_ID]
+#: Band O firmware profile (INFO profile_id 4).
+BAND_O_PHY = PROFILE_PHY[BAND_O_PROFILE_ID]
+#: Firmware default conducted power of profile 4 (``modem_band_o``).
+BAND_O_DEFAULT_CONDUCTED_DBM = 22
 
 DIPOLE_GAIN_DBI = 2.15
 HOUR_S = 3600.0
@@ -434,8 +443,10 @@ PLANS: tuple[Plan, ...] = (
     ),
     Plan(
         "o-bw125",
-        "candidate: 869.525 MHz SF5/BW125, +14 dBm conducted (band O, 10 %)",
-        Emission(869.525e6, LoRaPhy(5, 125_000), 14),
+        "firmware profile 4 (opt-in band O lane): 869.525 MHz SF5/BW125, "
+        f"+{BAND_O_DEFAULT_CONDUCTED_DBM} dBm conducted (band O, 500 mW, 10 %; "
+        "the modem refuses sends beyond 9 %)",
+        Emission(869.525e6, BAND_O_PHY, BAND_O_DEFAULT_CONDUCTED_DBM),
     ),
 )
 

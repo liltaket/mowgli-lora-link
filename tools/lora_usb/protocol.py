@@ -13,8 +13,13 @@ HELLO, INFO, RADIO_SEND, RADIO_TX_RESULT = 0x01, 0x81, 0x02, 0x82
 GET_LINK_STATUS, LINK_STATUS = 0x03, 0x83
 GET_DIAGNOSTICS, DIAGNOSTICS = 0x04, 0x84
 GET_RADIO_CONFIG, RADIO_CONFIG = 0x05, 0x85
+GET_AIRTIME, AIRTIME = 0x06, 0x86
 RADIO_RX, ERROR = 0x90, 0xFF
 ERROR_CODE_WRONG_SESSION = 4
+#: RADIO_SEND refused by the modem's airtime governor; nothing was sent.
+#: ``driver_detail`` is the number of seconds (at least 1) until that packet
+#: would fit the budget.
+ERROR_CODE_AIRTIME_EXHAUSTED = 9
 
 # INFO capability bits.
 CAP_OPAQUE_RADIO = 1 << 0
@@ -26,17 +31,37 @@ CAP_BENCH_PROFILE = 1 << 3
 CAP_REGULATED_PROFILE = 1 << 4
 #: The modem answers GET_RADIO_CONFIG.
 CAP_RADIO_CONFIG = 1 << 5
+#: The modem enforces a duty-cycle budget itself and answers GET_AIRTIME.
+CAP_AIRTIME_GOVERNOR = 1 << 6
 
 #: Profile id 1 is reserved for the old 868.3 MHz bench profile.
 PROFILE_LEGACY_BENCH = 1
 PROFILE_P_SF5_BW250 = 2
 PROFILE_P_SF6_BW250 = 3
+#: Opt-in band O lane (869.525 MHz, 500 mW e.r.p., at most 10 % airtime).
+PROFILE_O_SF5_BW125 = 4
 PROFILE_NAMES = {
     PROFILE_LEGACY_BENCH: "legacy_868.3_bench",
     PROFILE_P_SF5_BW250: "P_SF5_BW250",
     PROFILE_P_SF6_BW250: "P_SF6_BW250",
+    PROFILE_O_SF5_BW125: "O_SF5_BW125",
 }
+#: Profiles whose band has a duty-cycle limit. A modem reporting one of them
+#: must also advertise CAP_AIRTIME_GOVERNOR before a host transmits on it.
+DUTY_LIMITED_PROFILES = frozenset({PROFILE_O_SF5_BW125})
 RADIO_CONFIG_SIZE = 20
+AIRTIME_SIZE = 36
+#: AIRTIME with the ledger extension, sent by firmware whose governor keeps a
+#: persistent airtime ledger.
+AIRTIME_LEDGER_SIZE = 48
+#: ``AirtimeStatus.ledger_state``: what the modem's last boot found.
+#: No ledger record (first boot, erased storage): full warm-up.
+LEDGER_NONE = 0
+#: Restored from the newest ledger record.
+LEDGER_RESTORED = 1
+#: Ledger records unreadable, inconsistent or from an incompatible image: full
+#: warm-up.
+LEDGER_REJECTED = 2
 #: Profiles the bench tools accept; the legacy bench profile needs an override.
 BENCH_ALLOWED_PROFILES = frozenset({PROFILE_P_SF5_BW250, PROFILE_P_SF6_BW250})
 
@@ -216,6 +241,12 @@ def check_bench_profile(role: str, profile_id: int, allow_legacy: bool = False) 
     text = f"{role} modem radio profile {describe_profile(profile_id)}"
     if profile_id in BENCH_ALLOWED_PROFILES:
         return text
+    if profile_id in DUTY_LIMITED_PROFILES:
+        raise ProtocolError(
+            f"{text} is refused: its band has a duty-cycle limit that the modem "
+            "enforces by refusing sends (and sends nothing for an hour after a "
+            "reset); the bench tools need a band-P build"
+        )
     if profile_id == PROFILE_LEGACY_BENCH:
         if allow_legacy:
             return text + " [legacy override: not lawful for continuous use]"
@@ -296,6 +327,97 @@ def parse_radio_config(p) -> RadioConfig:
     if reserved:
         raise ProtocolError("bad RADIO_CONFIG payload")
     return RadioConfig(freq, bw, sf, cr, preamble, power, gain, loss, erp)
+
+
+@dataclass(frozen=True)
+class AirtimeStatus:
+    """Airtime governor state reported by AIRTIME (0x86).
+
+    ``used_ms`` counts every charge the governor still holds against new
+    transmissions: after a reset, what it restored from its ledger, or
+    without a valid ledger record the whole budget it assumes for the hour
+    before the reset (``warmup_remaining_ms`` until that expires).
+
+    The ``ledger_*`` fields are ``None`` for the 36-byte payload of firmware
+    without a persistent ledger.
+    """
+
+    window_s: int
+    bucket_s: int
+    #: The band's duty-cycle limit per window (360 000 ms for 10 %).
+    limit_ms: int
+    #: The compiled budget per window, at most ``limit_ms``.
+    budget_ms: int
+    used_ms: int
+    remaining_ms: int
+    warmup_remaining_ms: int
+    #: RADIO_SEND requests refused since the modem started (wrapping).
+    refused: int
+    #: Transmissions measured longer than their lease (wrapping).
+    overruns: int
+    #: Airtime charged since the modem started (wrapping).
+    charged_total_ms: int
+    #: LEDGER_NONE, LEDGER_RESTORED or LEDGER_REJECTED.
+    ledger_state: int | None = None
+    #: Airtime each stored ledger record reserves for the sends after it.
+    ledger_reservation_ms: int | None = None
+    #: Ledger records stored since the modem started (wrapping).
+    ledger_writes: int | None = None
+    #: Failed ledger writes or erases since the modem started (wrapping). A send that
+    #: needs a record the modem cannot store is refused with AIRTIME_EXHAUSTED.
+    ledger_write_failures: int | None = None
+
+
+_AIRTIME_FORMAT = ">HHIIIIIIII"
+_AIRTIME_LEDGER_FORMAT = ">BBHII"
+
+
+def encode_airtime(status: AirtimeStatus) -> bytes:
+    """Encode an AIRTIME payload (used by tests and fake modems).
+
+    The ledger extension is included when ``ledger_state`` is set.
+    """
+    payload = struct.pack(
+        _AIRTIME_FORMAT,
+        status.window_s,
+        status.bucket_s,
+        status.limit_ms,
+        status.budget_ms,
+        status.used_ms,
+        status.remaining_ms,
+        status.warmup_remaining_ms,
+        status.refused,
+        status.overruns,
+        status.charged_total_ms,
+    )
+    if status.ledger_state is None:
+        return payload
+    return payload + struct.pack(
+        _AIRTIME_LEDGER_FORMAT,
+        status.ledger_state,
+        0,
+        status.ledger_reservation_ms or 0,
+        status.ledger_writes or 0,
+        status.ledger_write_failures or 0,
+    )
+
+
+def parse_airtime(p) -> AirtimeStatus:
+    """Parse the 36-byte AIRTIME payload or the 48-byte one with the ledger."""
+    if len(p) not in (AIRTIME_SIZE, AIRTIME_LEDGER_SIZE):
+        raise ProtocolError("bad AIRTIME payload")
+    ledger = ()
+    if len(p) == AIRTIME_LEDGER_SIZE:
+        state, reserved, reservation_ms, writes, failures = struct.unpack(
+            _AIRTIME_LEDGER_FORMAT, p[AIRTIME_SIZE:]
+        )
+        if reserved:
+            raise ProtocolError("bad AIRTIME payload")
+        ledger = (state, reservation_ms, writes, failures)
+    status = AirtimeStatus(*struct.unpack(_AIRTIME_FORMAT, p[:AIRTIME_SIZE]), *ledger)
+    if not status.window_s or not status.bucket_s or status.budget_ms > status.limit_ms:
+        raise ProtocolError("bad AIRTIME payload")
+    return status
 
 
 def parse_error(p):

@@ -145,6 +145,9 @@ python3 -m tools.lora_usb.range_probe both --tx-port <A> --rx-port <B> --duratio
 or RMC fix to every packet; with `--reference` the report also bins PER and
 RSSI by distance. Procedure: [`docs/HIL_RUNBOOK.md`](../../docs/HIL_RUNBOOK.md).
 
-`duty_cycle.AirtimeBudget` is the reference sliding-hour airtime limiter
-intended for a later firmware port. The assessment and its sources are in
+`duty_cycle.AirtimeBudget` is the reference sliding-hour airtime limiter. The
+firmware's own governor for the band O profile is
+`firmware/lora_radio/src/airtime_governor.h`; `test_airtime_governor.py`
+compiles and runs its host test with the system C++ compiler and is skipped
+when none is installed. The assessment and its sources are in
 [`docs/RF_COMPLIANCE_ASSESSMENT.md`](../../docs/RF_COMPLIANCE_ASSESSMENT.md).

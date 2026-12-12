@@ -306,6 +306,27 @@ returns HTTP 503 with `reason: radio_profile_not_allowed`, and the counter
 `radio_cable_loss_cdb` and `radio_erp_cdbm` (hundredths of dBm, computed by the
 firmware from declared values, not measured) expose the active configuration.
 
+The band O profile 4 (`modem_band_o`) must be allowed explicitly
+(`allowed_profiles: [4]`). A modem that reports profile 4 without the
+`AIRTIME_GOVERNOR` capability is never used, whatever the configuration
+(`radio_profile_governor_missing`). For a governed modem the service polls
+`GET_AIRTIME` on an idle link every 5 s and exports `modem_airtime_budget_ms`,
+`modem_airtime_used_ms`, `modem_airtime_remaining_ms`,
+`modem_airtime_warmup_remaining_ms`, `modem_airtime_limit_ms`,
+`modem_airtime_refused`, `modem_airtime_overruns` and
+`modem_airtime_charged_total_ms`, and, from a modem that reports its airtime
+ledger, `modem_airtime_ledger_state` (0 no record, 1 restored, 2 rejected),
+`modem_airtime_ledger_reservation_ms`, `modem_airtime_ledger_writes` and
+`modem_airtime_ledger_write_failures`; `/v1/status` carries the budget, used
+and remaining airtime. When the modem refuses a send with `AIRTIME_EXHAUSTED`, the
+service counts `radio_send_airtime_refused`, treats that payload as not sent,
+keeps the session and the modem healthy, and sends nothing for the retry time
+the modem reports, at most 5 s (`modem_airtime_hold`). After a reset the
+modem restores the airtime record it last stored in flash, as if no time had
+passed, plus a 10 s reservation. Without a usable record (first boot of the
+image, erased flash) it transmits nothing for an hour, which shows as
+`modem_airtime_warmup_remaining_ms`.
+
 Metrics such as `usb_reconnects`, `rtcm_frames_ingested`, parser failures, and
 source connect/disconnect events are cumulative counters. Current-state values
 such as `modem_connected`, `modem_handshake_complete`, `modem_radio_ready`,
@@ -443,7 +464,7 @@ be `application/json`, at most 1,024 bytes. Unknown values are `null`.
 
 | Request | Response |
 | --- | --- |
-| `GET /v1/status` | `200 {"modem": {"connected", "radio_ready", "profile_id", "profile_name"}, "rtcm": {"source_connected", "frames_sent", "bytes_per_s", "last_frame_age_s"}, "robot_link": {"last_rx_age_s", "rssi_dbm", "snr_db"}}` |
+| `GET /v1/status` | `200 {"modem": {"connected", "radio_ready", "profile_id", "profile_name", "airtime_budget_ms", "airtime_used_ms", "airtime_remaining_ms", "airtime_warmup_remaining_ms"}, "rtcm": {"source_connected", "frames_sent", "bytes_per_s", "last_frame_age_s"}, "robot_link": {"last_rx_age_s", "rssi_dbm", "snr_db"}}`; the airtime fields are `null` unless the modem has an airtime governor |
 | `GET /v1/robot/telemetry` | `200 {"available", "age_s", "telemetry": {"battery_mv", "battery_percent", "latitude", "longitude", "speed_m_s", "fix_type", "satellites", "rtcm_age_ms", "state", "emergency"}}` |
 | `POST /v1/robot/commands` `{"command": "stop"}` | `202 {"id", "command", "state": "pending"}` |
 | `GET /v1/robot/commands/<id>` | `200 {"id", "command", "state", "result", "created_at", "updated_at"}` |

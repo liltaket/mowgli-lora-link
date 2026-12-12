@@ -283,12 +283,22 @@ class BaseService:
             return bool(values[name]) if name in values else None
 
         sent_at = self.last_rtcm_frame_sent_at
+        # Only a modem with an airtime governor (band O) reports these.
+        airtime = getattr(self.transport, "airtime", None)
         return {
             "modem": {
                 "connected": bool(self.transport.connected),
                 "radio_ready": flag("modem_radio_ready"),
                 "profile_id": getattr(self.transport, "profile_id", None),
                 "profile_name": getattr(self.transport, "profile_name", None),
+                "airtime_budget_ms": None if airtime is None else airtime.budget_ms,
+                "airtime_used_ms": None if airtime is None else airtime.used_ms,
+                "airtime_remaining_ms": (
+                    None if airtime is None else airtime.remaining_ms
+                ),
+                "airtime_warmup_remaining_ms": (
+                    None if airtime is None else airtime.warmup_remaining_ms
+                ),
             },
             "rtcm": {
                 "source_connected": flag("rtcm_source_connected"),
