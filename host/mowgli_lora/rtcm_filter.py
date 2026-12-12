@@ -172,6 +172,10 @@ class RtcmFilter:
 class IngressProcessor:
     """Filter, epoch tracking and metrics for ``BaseService.ingest``."""
 
+    #: A source that keeps sending while the filter forwards nothing for this
+    #: long is reported as starved: health degrades instead of staying ``ok``.
+    STARVED_AFTER_S = 10.0
+
     def __init__(
         self,
         config: FilterConfig,
@@ -183,6 +187,9 @@ class IngressProcessor:
         self.epochs = EpochTracker()
         self.last_burst: EpochBurst | None = None
         self.forwarded_frames = 0
+        self._first_admit_at: float | None = None
+        self._last_admit_at: float | None = None
+        self._last_forward_at: float | None = None
         self._rate: deque[tuple[float, int]] = deque()
         metrics.set("rtcm_filter_enabled", int(config.enabled))
         metrics.set("rtcm_filter_fallback_active", 0)
@@ -192,8 +199,12 @@ class IngressProcessor:
         """Observe one source frame; return whether it should be forwarded."""
         for burst in self.epochs.observe(frame):
             self._record_burst(burst)
+        if self._first_admit_at is None:
+            self._first_admit_at = frame.received_at
+        self._last_admit_at = frame.received_at
         if not self.config.enabled:
             self.forwarded_frames += 1
+            self._last_forward_at = frame.received_at
             return True
         decision = self.filter.decide(frame)
         kind = "forwarded" if decision.forward else "dropped"
@@ -201,6 +212,7 @@ class IngressProcessor:
         self.metrics.add(f"rtcm_filter_{kind}_frames")
         if decision.forward:
             self.forwarded_frames += 1
+            self._last_forward_at = frame.received_at
             self.metrics.add("rtcm_filter_forwarded_bytes", len(frame.raw))
             self._rate.append((frame.received_at, len(frame.raw)))
         else:
@@ -208,6 +220,26 @@ class IngressProcessor:
             self.metrics.add("rtcm_filter_dropped_bytes", len(frame.raw))
         self._publish_state(frame.received_at)
         return decision.forward
+
+    def reset(self) -> None:
+        """Forget per-source state after the RTCM source reconnects."""
+        self.filter = RtcmFilter(self.config)
+        self.epochs = EpochTracker()
+        self._first_admit_at = self._last_admit_at = self._last_forward_at = None
+        self._rate.clear()
+
+    def starved(self, now: float) -> bool:
+        """True while the source is active but nothing has been forwarded."""
+        if self._last_admit_at is None or self._first_admit_at is None:
+            return False
+        if now - self._last_admit_at >= self.STARVED_AFTER_S:
+            return False  # the source is idle, not filtered away
+        since = (
+            self._first_admit_at
+            if self._last_forward_at is None
+            else (self._last_forward_at)
+        )
+        return now - since >= self.STARVED_AFTER_S
 
     def tick(self, now: float) -> None:
         burst = self.epochs.poll(now)
@@ -255,8 +287,22 @@ class IngressProcessor:
                 "rtcm_filter_msm7_fallback",
                 "no MSM4 from "
                 + ", ".join(fallback)
-                + "; forwarding MSM7 instead (channel occupancy rises, "
-                "about 60 % for four constellations at SF5/BW250)",
+                + "; forwarding MSM7 instead (with four constellations at "
+                "SF5/BW250 about 63 % shared occupancy and 75 % host "
+                "transactions, above the 60 %/70 % planning ceilings)",
             )
         else:
             self.metrics.set_warning("rtcm_filter_msm7_fallback", None)
+        starved = self.starved(now)
+        self.metrics.set("rtcm_filter_starved", int(starved))
+        self.metrics.set_warning(
+            "rtcm_filter_starved",
+            (
+                f"the RTCM source is active but nothing was forwarded for "
+                f"{self.STARVED_AFTER_S:g} s; check the receiver's message types "
+                "(preset msm4 forwards MSM4, or MSM7 as fallback, and drops "
+                "MSM5/MSM6 and ephemerides)"
+            )
+            if starved
+            else None,
+        )

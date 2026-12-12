@@ -53,7 +53,11 @@ class SoakError(ValueError):
 
 
 def check_limits(
-    profile_id: int, duration_s: float, rate_hz: float | None, speed: float
+    profile_id: int,
+    duration_s: float,
+    rate_hz: float | None,
+    speed: float,
+    allow_legacy: bool = False,
 ) -> None:
     """Raise ``SoakError`` if this profile may not run this soak."""
     if not math.isfinite(duration_s) or duration_s <= 0:
@@ -61,6 +65,12 @@ def check_limits(
     if profile_id in profiles.BAND_P_PROFILE_IDS:
         return
     if profile_id == profiles.LEGACY_PROFILE_ID:
+        if not allow_legacy:
+            raise SoakError(
+                "modem reports legacy profile 1 (868.3 MHz bench profile); flash "
+                "the band-P image, or pass --allow-legacy-profile for a short "
+                f"bench run (limit {LEGACY_MAX_DURATION_S:g} s)"
+            )
         if duration_s > LEGACY_MAX_DURATION_S:
             raise SoakError(
                 "legacy profile 1 (868.3 MHz bench profile): duration limited to "
@@ -591,6 +601,11 @@ def build_parser() -> argparse.ArgumentParser:
         "for synthetic input)",
     )
     parser.add_argument("--no-msm7-fallback", action="store_true")
+    parser.add_argument(
+        "--allow-legacy-profile",
+        action="store_true",
+        help="permit a short bench run on legacy profile 1 (868.3 MHz)",
+    )
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--checkpoint-s", type=float, default=600.0)
     parser.add_argument("--min-delivery-ratio", type=float)
@@ -626,7 +641,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"modems report different profiles: {sorted(profile_ids)}")
     profile_id = profile_ids.pop()
     try:
-        check_limits(profile_id, args.duration_s, rate_hz, args.speed)
+        check_limits(
+            profile_id, args.duration_s, rate_hz, args.speed, args.allow_legacy_profile
+        )
     except SoakError as exc:
         parser.error(str(exc))
     filter_name = args.filter or ("msm4" if args.recording else "none")

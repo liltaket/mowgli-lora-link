@@ -85,6 +85,7 @@ class BaseService:
     def reset_source(self) -> None:
         """Start a clean ingress epoch without reviving queued old corrections."""
         self.parser.reset()
+        self.ingress.reset()
         if self.queue:
             self.metrics.add("rtcm_frames_dropped_source_reset", len(self.queue))
             self.queue.clear()

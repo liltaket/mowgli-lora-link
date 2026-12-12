@@ -263,13 +263,17 @@ The LoRa service contract the page is written against, on `127.0.0.1:9608`:
 | `GET /healthz` | Existing health JSON |
 | `GET /v1/status` | `{modem{connected, radio_ready, profile_id, profile_name}, rtcm{source_connected, frames_sent, bytes_per_s, last_frame_age_s}, robot_link{last_rx_age_s, rssi_dbm, snr_db}}`, unknown values `null` |
 | `GET /v1/robot/telemetry` | `{"available", "age_s", "telemetry"}` with `battery_mv, battery_percent, latitude, longitude, speed_m_s, fix_type, satellites, rtcm_age_ms, state, emergency` (all nullable) |
-| `POST /v1/robot/commands` | `{"command": "stop" \| "home" \| "start"}` → 202 `{"id", "command", "state": "pending"}`, 403 `{"error": "commands_disabled"}`, 400 `{"error": "command_not_allowed"}` |
+| `POST /v1/robot/commands` | `{"command": "stop" \| "home" \| "start"}` with `Authorization: Bearer <token>` → 202 `{"id", "command", "state": "pending"}`, 401 `{"error": "unauthorized"}`, 403 `{"error": "commands_disabled"}`, 400 `{"error": "command_not_allowed"}` |
 | `GET /v1/robot/commands/<id>` | `{"id", "command", "state", "result", "created_at", "updated_at"}`, state one of `pending, sent, acked, rejected, expired, failed` |
 
-Today `mowgli-lora-base` serves only `/healthz` and `/metrics`. Until it offers
-the rest, the page shows the radio service's health checks, "not available"
-for telemetry, and commands fail with "this radio service version cannot send
-commands". `tools/base_bench/fake_lora_api.py` implements the whole contract
+`mowgli-lora-base` serves this contract when it runs with the base-station
+configuration. The command token is read from `lora.token_file` (default
+`/var/lib/mowgli-lora/api-token`), which `mowgli-lora-base` creates with mode
+`0600` on first start when its commands are enabled; both services run as the
+`mowgli` user. An older radio service without the `/v1` endpoints makes the
+page show its health checks, "not available" for telemetry, and commands fail
+with "this radio service version cannot send commands".
+`tools/base_bench/fake_lora_api.py` implements the whole contract
 for tests.
 
 ## Remote access with Mowgli Connect

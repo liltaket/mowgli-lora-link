@@ -117,9 +117,16 @@ modified. With `msm7_fallback`, a constellation that has had no MSM4 for
 its MSM7 forwarded instead, and the filter switches back as soon as its MSM4
 returns. While any fallback is active `/healthz` carries a
 `rtcm_filter_msm7_fallback` warning (the status stays `ok`) and
-`rtcm_filter_fallback_active` is non-zero, because occupancy rises to about
-60 % with four constellations (and host transaction utilisation to roughly
-75 %, above the 70 % flag in `rf_budget`; modelled, not measured).
+`rtcm_filter_fallback_active` is non-zero, because shared occupancy rises to
+about 63 % with four constellations (above the 60 % planning ceiling) and
+host transaction utilisation to roughly 75 % (above the 70 % flag in
+`rf_budget`; modelled, not measured).
+
+If the source keeps sending but the filter forwards nothing for 10 s (for
+example a receiver that emits only MSM5/MSM6 or ephemerides), `/healthz`
+returns 503 with the failed check `rtcm_forwarding`, a `rtcm_filter_starved`
+warning, and the gauge `rtcm_filter_starved` set to 1. Per-type overrides
+need a preset; `preset: none` forwards everything and rejects `types`.
 
 `/healthz` also reports the `rtcm_filter` state. Prometheus names:
 `rtcm_filter_forwarded_type_<N>`, `rtcm_filter_dropped_type_<N>`,

@@ -201,3 +201,35 @@ rtcm:
                     self.assertRaises((TypeError, ValueError)),
                 ):
                     self._load_text(directory, prefix + extra)
+
+
+class FilterConfigValidationTest(unittest.TestCase):
+    def _load(self, directory, text):
+        path = Path(directory) / "config.yaml"
+        path.write_text(text)
+        return load(path)
+
+    def test_overrides_need_a_preset_and_robot_has_no_filter(self):
+        base = (
+            "role: base\nmodem: {device: /dev/serial/by-id/usb-test}\n"
+            "rtcm:\n  input: {type: stdin}\n  filter:\n"
+        )
+        robot = (
+            "role: robot\nmodem: {device: /dev/serial/by-id/usb-test}\n"
+            "rtcm:\n  output: {type: tcp, bind: 127.0.0.1, port: 2233}\n"
+            "  filter: {preset: msm4}\n"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for extra in (
+                "    preset: none\n    types: {1005: {action: drop}}\n",
+                "    types: {1005: {action: forward, min_interval_s: 10}}\n",
+            ):
+                with self.subTest(extra=extra), self.assertRaises(ValueError):
+                    self._load(directory, base + extra)
+            config = self._load(
+                directory,
+                base + "    preset: msm4\n    types: {1006: {action: drop}}\n",
+            )
+            self.assertEqual("msm4", config.rtcm_filter.preset)
+            with self.assertRaises(ValueError):
+                self._load(directory, robot)

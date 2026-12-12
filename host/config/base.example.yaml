@@ -21,7 +21,8 @@ rtcm:
   filter:
     preset: msm4
     # If a constellation has no MSM4 for this long, forward its MSM7 instead
-    # (raises channel occupancy to about 60 %; /healthz shows a warning).
+    # (about 63 % shared occupancy and 75 % host transactions with four
+    # constellations, above the planning ceilings; /healthz shows a warning).
     msm7_fallback: true
     msm7_fallback_after_s: 5
     # Optional per-type overrides, for example:

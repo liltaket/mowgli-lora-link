@@ -145,8 +145,8 @@ python3 -m tools.lora_usb.rf_budget --rtcm-recording captures/base-live.mlr --pl
 Expected for a receiver with the 2026-09 output: about 88 % base airtime and
 over 100 % transaction utilisation without the filter. If the receiver sends
 MSM7 only, the filter run reports that the MSM7 fallback is active (about
-60 % shared occupancy with four constellations); if it sends MSM4 as well,
-about 36 %.
+63 % shared occupancy and 75 % transactions with four constellations, which
+fails the criteria below); if it sends MSM4 as well, about 36 %.
 
 Pass: with the filter, shared channel occupancy at or below 60 % and
 transaction utilisation at or below 70 % (the report prints `usable`).

@@ -45,6 +45,9 @@ MIN_PROBE_SIZE = _HEADER.size + 2
 DEFAULT_PROBE_SIZE = 200
 MAX_PROBE_SIZE = 200
 LEGACY_MAX_DURATION_S = 60.0
+#: Total transmit time one legacy run may use: well inside the 36 s per hour
+#: that a 1 % duty cycle at 868.3 MHz allows (PTSFS 2025:1 section 141).
+LEGACY_MAX_AIRTIME_S = 10.0
 #: Host transaction time per packet beyond airtime (docs/TEST_RESULTS.md).
 HOST_OVERHEAD_S = 0.013
 
@@ -542,6 +545,19 @@ def check_transmit_allowed(
     raise ProbeError(f"refusing to transmit on unknown profile_id {profile_id}")
 
 
+def check_legacy_airtime(profile_id: int, plan: dict[str, float]) -> None:
+    """Bound the total airtime of a legacy-profile run, not just its length."""
+    if profile_id != profiles.LEGACY_PROFILE_ID:
+        return
+    total_s = plan["planned"] * plan["airtime_ms"] / 1000
+    if total_s > LEGACY_MAX_AIRTIME_S:
+        raise ProbeError(
+            f"legacy profile 1: this run would transmit for {total_s:.1f} s; "
+            f"the limit is {LEGACY_MAX_AIRTIME_S:g} s per run (lower --rate-hz, "
+            "--size or --duration-s, or flash the band-P image)"
+        )
+
+
 def plan_tx(
     profile_id: int, duration_s: float, rate_hz: float, size: int
 ) -> dict[str, float]:
@@ -834,7 +850,10 @@ def main(argv: list[str] | None = None) -> int:
                 check_transmit_allowed(
                     profile_id, args.duration_s, args.allow_legacy_profile
                 )
-                plan_tx(profile_id, args.duration_s, args.rate_hz, args.size)
+                check_legacy_airtime(
+                    profile_id,
+                    plan_tx(profile_id, args.duration_s, args.rate_hz, args.size),
+                )
             except ProbeError as exc:
                 print(f"refusing to transmit: {exc}", file=sys.stderr)
                 return 2

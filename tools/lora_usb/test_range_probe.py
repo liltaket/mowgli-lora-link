@@ -17,6 +17,7 @@ from .range_probe import (
     ProbeStats,
     RxRecord,
     TrackPoint,
+    check_legacy_airtime,
     check_transmit_allowed,
     csv_rows,
     decode_probe,
@@ -457,6 +458,16 @@ class CliTests(unittest.TestCase):
             self.assertEqual(report["rx"]["per"], 0.0)
             self.assertNotIn("_points", report)
             self.assertIn("rx", json.loads(out))
+
+
+class LegacyAirtimeTest(unittest.TestCase):
+    def test_legacy_runs_are_bounded_by_total_airtime(self):
+        # 60 s at 20 Hz of 218-byte packets would be ~36 s on air at 868.3 MHz.
+        with self.assertRaises(ProbeError):
+            check_legacy_airtime(1, plan_tx(1, 60.0, 20.0, 200))
+        check_legacy_airtime(1, plan_tx(1, 60.0, 1.0, 200))
+        # Band P has no duty-cycle limit; the airtime bound does not apply.
+        check_legacy_airtime(2, plan_tx(2, 3600.0, 20.0, 200))
 
 
 if __name__ == "__main__":

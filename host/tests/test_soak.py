@@ -132,10 +132,14 @@ class RecorderTest(unittest.TestCase):
 
 class LimitsTest(unittest.TestCase):
     def test_legacy_profile_keeps_the_30_second_one_hertz_limits(self):
-        soak.check_limits(1, 30.0, 1.0, 1.0)
+        soak.check_limits(1, 30.0, 1.0, 1.0, True)
         for args in ((1, 31.0, 1.0, 1.0), (1, 20.0, 2.0, 1.0), (1, 20.0, None, 2.0)):
             with self.subTest(args=args), self.assertRaises(soak.SoakError):
-                soak.check_limits(*args)
+                soak.check_limits(*args, True)
+
+    def test_legacy_profile_needs_the_explicit_override(self):
+        with self.assertRaises(soak.SoakError):
+            soak.check_limits(1, 10.0, 1.0, 1.0)
 
     def test_band_p_profiles_lift_the_limits(self):
         for profile in (2, 3):

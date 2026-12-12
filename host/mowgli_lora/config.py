@@ -161,6 +161,11 @@ def _filter_config(rtcm: dict[str, Any]) -> FilterConfig:
     )
     if fallback and preset != "none" and after <= 0:
         raise ValueError("rtcm.filter.msm7_fallback_after_s must be positive")
+    if preset == "none" and data.get("types"):
+        # "none" forwards everything unchanged; per-type overrides only make
+        # sense on top of a preset and would otherwise silently do nothing
+        # (drop) or drop every other type (forward).
+        raise ValueError("rtcm.filter.types needs a preset other than none")
     types: dict[int, TypeOverride] = {}
     for key, value in _mapping(data.get("types") or {}, "rtcm.filter.types").items():
         try:
@@ -277,6 +282,9 @@ def load(path: str | Path) -> ServiceConfig:
     control_socket = _absolute_path(
         control.get("socket", DEFAULT_CONTROL_SOCKET), "control.socket"
     )
+    if role != "base" and "filter" in rtcm:
+        raise ValueError("rtcm.filter is a base setting")
+    rtcm_filter = _filter_config(rtcm) if role == "base" else FilterConfig()
     api = _mapping(data.get("api") or {}, "api")
     if api and role != "base":
         raise ValueError("api is a base setting")
@@ -302,7 +310,7 @@ def load(path: str | Path) -> ServiceConfig:
         rtcm_input=rtcm_input,
         rtcm_output=rtcm_output,
         radio_allowed_profiles=allowed_profiles,
-        rtcm_filter=_filter_config(rtcm) if role == "base" else FilterConfig(),
+        rtcm_filter=rtcm_filter,
         commands=commands,
         telemetry=telemetry,
         control_socket=control_socket,

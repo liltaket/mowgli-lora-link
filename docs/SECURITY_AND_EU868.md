@@ -68,8 +68,12 @@ request vector in the test suite.
   challenge cannot cause execution (the robot rejects a foreign target or
   value with an authenticated `wrong_target` or `stale`), but it can make
   commands fail.
-- Anyone who can reach the base API can send allowed commands. Exposing it
-  beyond loopback (`api.allow_non_loopback`) needs an authenticating proxy.
+- `POST /v1/robot/commands` needs a bearer token from a `0600` file owned
+  by the service user (`api.token_file`, created on first start when
+  commands are enabled), because loopback TCP cannot tell local users apart.
+  Any process running as that user, or root, can still send allowed
+  commands. Exposing the API beyond loopback (`api.allow_non_loopback`)
+  needs an authenticating proxy as well.
 - A jammer can always block commands and ACKs. A command whose ACK is lost is
   reported `expired`, meaning unknown outcome.
 - STOP is not a safety-rated emergency stop and does not replace local mower

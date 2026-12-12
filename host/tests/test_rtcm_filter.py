@@ -396,5 +396,43 @@ class RandomizedStreamTest(unittest.TestCase):
                         self.assertEqual("unwanted", decision.reason)
 
 
+class StarvedFilterTest(unittest.TestCase):
+    def test_active_source_with_nothing_forwarded_degrades_health(self):
+        from host.mowgli_lora.metrics import health_for_role
+
+        metrics = Metrics()
+        metrics.set("rtcm_source_connected", 1)
+        processor = IngressProcessor(FilterConfig("msm4"), metrics)
+        # MSM5 only: every frame is dropped by preset msm4.
+        for second in range(12):
+            for typ in (1075, 1085, 1095, 1125):
+                self.assertFalse(processor.admit(frame(msm_frame(typ), float(second))))
+        processor.tick(11.5)
+        _, checks = health_for_role(metrics, "base")
+        self.assertFalse(checks["rtcm_forwarding"])
+        _, warnings = metrics.health_extras()
+        self.assertIn("rtcm_filter_starved", warnings)
+        # Forwarding resumes: the warning and the failed check clear.
+        processor.admit(frame(msm_frame(1074), 12.0))
+        processor.tick(12.1)
+        _, checks = health_for_role(metrics, "base")
+        self.assertTrue(checks["rtcm_forwarding"])
+        self.assertNotIn("rtcm_filter_starved", metrics.health_extras()[1])
+
+    def test_idle_source_is_not_reported_as_starved(self):
+        processor = IngressProcessor(FilterConfig("msm4"), Metrics())
+        processor.admit(frame(msm_frame(1075), 0.0))
+        self.assertFalse(processor.starved(5.0))
+        self.assertFalse(processor.starved(30.0))
+
+    def test_reset_forgets_source_state(self):
+        processor = IngressProcessor(FilterConfig("msm4"), Metrics())
+        processor.admit(frame(msm_frame(1074), 0.0))
+        processor.admit(frame(msm_frame(1077), 0.0))
+        processor.reset()
+        self.assertIsNone(processor._last_admit_at)
+        self.assertFalse(processor.starved(100.0))
+
+
 if __name__ == "__main__":
     unittest.main()

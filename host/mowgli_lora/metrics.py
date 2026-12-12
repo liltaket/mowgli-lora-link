@@ -69,6 +69,9 @@ def health_for_role(metrics: Metrics, role: str) -> tuple[bool, dict[str, bool]]
         # A base process without an RTCM source is alive but cannot perform its
         # sole transport job, therefore report degraded rather than healthy.
         checks["rtcm_source_connected"] = bool(values.get("rtcm_source_connected", 0))
+        # A connected source whose frames are all filtered away transmits
+        # nothing; report that rather than a misleading ``ok``.
+        checks["rtcm_forwarding"] = not values.get("rtcm_filter_starved", 0)
     return all(checks.values()), checks
 
 
