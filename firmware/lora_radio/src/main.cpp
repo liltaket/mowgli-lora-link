@@ -760,8 +760,12 @@ void setup()
   }
   int st = radio.begin(FREQ_MHZ, BW_KHZ, SF, CR, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, POWER,
                        PREAMBLE_SYMBOLS, 1.8, false);
+  // Rx boosted gain: the SX1262 resets to power-saving gain (register 0x08AC =
+  // 0x94); boosted (0x96) gives the datasheet sensitivity for about 1 mA more
+  // receive current. RadioLib re-applies it after recalibration once set.
   if (st == RADIOLIB_ERR_NONE && radio.setCRC(true) == RADIOLIB_ERR_NONE &&
-      radio.setDio2AsRfSwitch(true) == RADIOLIB_ERR_NONE)
+      radio.setDio2AsRfSwitch(true) == RADIOLIB_ERR_NONE &&
+      radio.setRxBoostedGainMode(true) == RADIOLIB_ERR_NONE)
   {
     ready = true;
     radio.setDio1Action(isr);
