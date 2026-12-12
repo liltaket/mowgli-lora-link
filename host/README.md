@@ -111,8 +111,10 @@ rtcm:
 Preset `msm4` forwards MSM4 1074/1084/1094/1124 every epoch; 1005, 1006, 1033
 and 1230 at most every 10 s; and drops the ephemerides (1019, 1020, 1042,
 1044, 1045, 1046), SBAS/QZSS/NavIC MSMs and every other type. Rate limits use
-the source receive time of each frame, and the preset never modifies a
-forwarded frame. With `msm7_fallback`, a constellation that has had no MSM4 for
+the source receive time of each frame. The preset forwards frames unchanged,
+except that it keeps each epoch's end mark when the MSM that carried it is one
+it drops, for example an MSM7 sent after the MSM4s (see the end mark under
+[thinning](#thinning-for-lower-capacity-radio-profiles)). With `msm7_fallback`, a constellation that has had no MSM4 for
 `msm7_fallback_after_s` seconds (counted from its first frame at start-up) has
 its MSM7 forwarded instead, and the filter switches back as soon as its MSM4
 returns. While any fallback is active `/healthz` carries a
@@ -183,17 +185,18 @@ is preserved, and every kept value is copied bit for bit. Other MSM levels
 pass unchanged (`rtcm_filter_unshaped_frames`).
 
 The rover and the robot's uplink window need to know when an epoch is
-complete. If the dropped MSM is the one that ends the receiver's epoch
-(multiple-message bit clear; often BeiDou, sent last), the base clears that
-bit on the last MSM it kept for the epoch, provided that frame is still
-waiting in the queue. That costs nothing on air, and with a typical
-receiver's order (GPS, GLONASS, Galileo, BeiDou) and a GPS + Galileo diet the
-Galileo frame is still queued behind GPS. Otherwise an MSM with no satellites
-is sent in its place: 28 bytes, one more short packet per epoch, about 23 ms
-at SF5/BW250, or roughly a fifth on top of a GPS + Galileo diet. The offline
-sizing below always counts that empty MSM, so it is an upper bound. pyrtcm
-parses both and RTKLIB's decoder source accepts them; no GNSS receiver has
-been tested with either, or with re-encoded frames.
+complete. If any filter setting, the preset alone included, drops the MSM that
+ends the receiver's epoch (multiple-message bit clear; often BeiDou, sent
+last, or an MSM7 or QZSS MSM after the MSM4s), the base clears that bit on the
+last MSM it kept for the epoch, provided that frame is still waiting in the queue. That
+costs nothing on air, and with a typical receiver's order (GPS, GLONASS,
+Galileo, BeiDou) and a GPS + Galileo diet the Galileo frame is still queued
+behind GPS. Otherwise an MSM with no satellites is sent in its place: 28
+bytes, one more short packet per epoch, about 23 ms at SF5/BW250, or roughly a
+fifth on top of a GPS + Galileo diet. The offline sizing below always counts
+that empty MSM, so it is an upper bound. pyrtcm parses both and RTKLIB's
+decoder source accepts them; no GNSS receiver has been tested with either, or
+with re-encoded frames.
 
 Metrics: `rtcm_filter_decimated_epochs`, `rtcm_filter_reencoded_frames`,
 `rtcm_filter_dropped_satellites`, `rtcm_filter_dropped_cells`,

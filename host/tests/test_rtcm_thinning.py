@@ -280,6 +280,34 @@ class ContentThinningTest(unittest.TestCase):
         self.assertEqual([1074, 1084, 1087], types_of(out))
         self.assertEqual(0, msm_multiple_message_bit(out[-1].raw))
 
+    def test_the_preset_alone_keeps_the_mark_of_a_dropped_last_msm(self):
+        # MSM7 after the MSM4s (standby while MSM4 is live) or a QZSS MSM
+        # (not forwarded by the preset) can carry the receiver's end mark.
+        for last in ((1077, 1127), (1114,)):
+            with self.subTest(last=last):
+                flt = RtcmFilter(msm4())
+                frames = burst(START, (*MSM4, *last))
+                out = flt.apply(frames)
+                self.assertEqual([*MSM4, last[-1]], types_of(out))
+                self.assertEqual(list(map(id, frames[:4])), list(map(id, out[:4])))
+                self.assertEqual([], decode_msm(out[-1].raw)["satellites"])
+                self.assertEqual(
+                    [1, 1, 1, 1, 0], [msm_multiple_message_bit(f.raw) for f in out]
+                )
+
+    def test_the_preset_alone_clears_the_bit_on_a_queued_frame(self):
+        metrics = Metrics()
+        processor = IngressProcessor(msm4(), metrics)
+        queued = []
+        for frame in burst(START, (*MSM4, 1077, 1127)):
+            if (out := processor.admit(frame, queued)) is not None:
+                queued.append(out)
+        self.assertEqual(list(MSM4), types_of(queued))
+        self.assertEqual(
+            [1, 1, 1, 0], [msm_multiple_message_bit(f.raw) for f in queued]
+        )
+        self.assertEqual(1, metrics.snapshot()["rtcm_filter_epoch_end_bits_cleared"])
+
     def test_msm7_fallback_is_thinned_too(self):
         flt = RtcmFilter(msm4(msm7_fallback_after_s=1e-3, max_satellites={"GPS": 1}))
         out = [f for n in range(3) for f in flt.apply(burst(START + 1000 * n, (1077,)))]

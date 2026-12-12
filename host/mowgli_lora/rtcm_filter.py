@@ -212,7 +212,7 @@ class RtcmFilter:
                 self._last_msm4[constellation] = now
         header = None if kind is None else parse_msm_header(frame.raw)
         decision = self._select(frame, kind, header)
-        if header is not None and self.config.thins_content:
+        if header is not None:
             decision = self._keep_epoch_end(frame, header, decision)
         return decision
 
@@ -284,12 +284,14 @@ class RtcmFilter:
     def _keep_epoch_end(
         self, frame: RtcmFrame, header: MsmHeader, decision: Decision
     ) -> Decision:
-        """Never thin away the mark that an epoch is complete.
+        """Never drop the mark that an epoch is complete.
 
-        Dropping the MSM whose multiple-message bit is clear would leave the
-        rover, and the robot's uplink window, waiting for an epoch that does
-        not end.  If an earlier MSM of the same epoch went out with the bit
-        set, an MSM without satellites goes out instead, header unchanged.
+        Dropping the MSM whose multiple-message bit is clear, whatever the
+        reason (a thinning option, or a type the preset does not forward such
+        as an MSM7 or QZSS MSM sent last), would leave the rover and the
+        robot waiting for an epoch that does not end.  If an earlier MSM of
+        the same epoch went out with the bit set, an MSM without satellites
+        goes out instead, header unchanged.
         The decision names that earlier frame so a caller that still holds
         it can clear its bit instead.
         """
