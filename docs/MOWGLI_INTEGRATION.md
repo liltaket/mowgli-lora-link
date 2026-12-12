@@ -132,6 +132,62 @@ until its dependencies, network/discovery settings and message contract are
 available in the actual adapter runtime. No container packaging is implied by
 this import/topic correction.
 
+## Sparser corrections: what the robot tolerates
+
+Longer-range radio profiles may deliver base observations every 2–5 s
+instead of every second (see
+[research/RANGE_OPTIONS.md](research/RANGE_OPTIONS.md)). Read from
+MowgliNext `main` at 888cd0ba and Universal GNSS v0.7.4-rc6; re-check after
+updates.
+
+**What the robot requires**
+
+- **Blade-on coverage** (default settings) needs RTK Fixed *and* horizontal
+  accuracy of at most 5 cm, and pauses the blade at once otherwise. It
+  resumes after 2 s of good status
+  (`ros2/src/mowgli_behavior`: `precision_coverage_support.hpp`,
+  `gnss_status_utils.hpp`, `coverage_nodes.cpp`).
+- **Localization guard.** Accuracy worse than 0.30 m for 3 s stops the robot;
+  better than 0.15 m for 2 s resumes it. GNSS status older than 5 s also
+  stops it (`localization_health.hpp`, `behavior_tree_node.cpp`). Homing,
+  docking and manual modes are exempt.
+- **No age limit of its own.** MowgliNext does not act on correction age.
+  `GnssStatus.correction_age_s` is filled only for Unicore receivers. What
+  matters is whether the receiver keeps reporting Fixed with good accuracy.
+- **Receiver age limits.**
+  - ZED-F9P: uses corrections up to 60 s old by default
+    (`CFG-NAVSPG-CONSTR_DGNSSTO`).
+  - Universal GNSS's Unicore profile: sets `RTK TIMEOUT 120`. The UM982
+    factory default is 600 s.
+  - Leave these as they are. Lowering them hurts; raising them gains nothing
+    for 2–5 s intervals.
+- **Content.**
+  - Complete epochs, with one MSM type per constellation.
+  - 1005/1006 with the same station ID (every 10–20 s is enough).
+  - 1230 or 1033 if GLONASS is sent.
+  - Universal GNSS's correction monitor counts a station position once seen
+    (`rtcm_correction_monitor.cpp`).
+
+**Settings to change when the interval is longer than 1 s**
+
+- `rtcm_forwarding_activity_timeout_s` in Universal GNSS reports forwarding
+  as stale after 5 s without a frame (`receiver_node.cpp`). Set it to about
+  three intervals (15 s at 5 s), or the diagnostic will flap.
+
+**Limits in this link today**
+
+- **Source age.** The link drops RTCM older than 1 s at the source
+  (`RTCM_TRANSPORT_TTL_MS` in `tools/lora_usb/application.py`, enforced in
+  `host/mowgli_lora/service.py` and `mowgli_ros.py`).
+- **Reassembly.** A fragmented frame must reassemble within 0.6 s
+  (`REASSEMBLY_TIMEOUT_S`).
+- **Effect on the profiles.**
+  - Band O at SF5/BW125 sends a capped epoch in about 0.4 s, with one
+    fragment per frame, so it fits.
+  - The slow band P profiles (SF7/SF8 at BW125) take 1–2.5 s per epoch
+    burst. Their later frames would be dropped as stale, so those profiles
+    need a longer, profile-dependent age limit.
+
 ## Hardware proof still required
 
 Publishing a valid `RtcmFrame` proves only the software ingress. Final HIL
