@@ -48,16 +48,21 @@ WGS84_E2 = WGS84_F * (2 - WGS84_F)
 
 
 def ecef_to_lla(x: float, y: float, z: float) -> tuple[float, float, float]:
-    """WGS84 ECEF metres to latitude/longitude degrees and ellipsoidal height."""
+    """WGS84 ECEF metres to latitude/longitude degrees and ellipsoidal height.
+
+    Fixed-point iteration on latitude and a height formula without division
+    by cos(latitude), so the poles (x = y = 0) and the origin are well defined.
+    """
     lon = math.atan2(y, x)
     p = math.hypot(x, y)
     lat = math.atan2(z, p * (1 - WGS84_E2))
-    height = 0.0
-    for _ in range(8):
+    for _ in range(10):
         sin_lat = math.sin(lat)
         n = WGS84_A / math.sqrt(1 - WGS84_E2 * sin_lat * sin_lat)
-        height = p / math.cos(lat) - n
-        lat = math.atan2(z, p * (1 - WGS84_E2 * n / (n + height)))
+        lat = math.atan2(z + WGS84_E2 * n * sin_lat, p)
+    sin_lat, cos_lat = math.sin(lat), math.cos(lat)
+    n = WGS84_A / math.sqrt(1 - WGS84_E2 * sin_lat * sin_lat)
+    height = p * cos_lat + z * sin_lat - n * (1 - WGS84_E2 * sin_lat * sin_lat)
     return math.degrees(lat), math.degrees(lon), height
 
 
@@ -147,10 +152,14 @@ def decode_nav_svin(payload: bytes) -> dict[str, Any] | None:
 
 
 def _number(text: str, cast=float):  # type: ignore[no-untyped-def]
+    """Parse an NMEA field; None if empty, malformed or not finite (nan, inf)."""
     try:
-        return cast(text) if text else None
+        value = cast(text) if text else None
     except ValueError:
         return None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
 
 
 def _nmea_degrees(value: str, hemisphere: str) -> float | None:
@@ -160,6 +169,8 @@ def _nmea_degrees(value: str, hemisphere: str) -> float | None:
     try:
         degrees = int(value[:head]) + float(value[head:]) / 60
     except ValueError:
+        return None
+    if not math.isfinite(degrees) or abs(degrees) > 180:
         return None
     return round(-degrees if hemisphere in ("S", "W") else degrees, 9)
 
@@ -196,9 +207,12 @@ class BaseStatus:
 
     # --- ingest -----------------------------------------------------------
     def on_rtcm(self, frame: RtcmFrame) -> None:
-        arp = (
-            decode_rtcm_1005(frame.raw) if frame.message_type in (1005, 1006) else None
-        )
+        arp = None
+        if frame.message_type in (1005, 1006):
+            try:
+                arp = decode_rtcm_1005(frame.raw)
+            except (ValueError, ArithmeticError):  # status only; never fatal
+                arp = None
         with self._lock:
             entry = self._types.setdefault(
                 frame.message_type,
@@ -243,7 +257,9 @@ class BaseStatus:
                     "geoid_separation_m": separation,
                     "ellipsoidal_height_m": (
                         round(altitude + separation, 4)
-                        if altitude is not None and separation is not None
+                        if altitude is not None
+                        and separation is not None
+                        and math.isfinite(altitude + separation)
                         else None
                     ),
                     "correction_age_s": _number(fields[13]),

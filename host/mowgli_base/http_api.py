@@ -7,9 +7,14 @@ Three listener policies:
 - ``lan``: explicit opt-in, HTTP Basic authentication on every request.
   Plain HTTP: credentials and status are visible to anyone on the LAN.
 - ``connect``: for the Mowgli Connect agent container, which authenticates
-  users before proxying. Only peers inside ``allowed_peers`` (the Docker
-  bridge networks) are served; the agent itself enforces session, role and
-  Origin checks.
+  users before proxying. Only the addresses in ``allowed_peers`` are served:
+  the agent's fixed IP on its own Compose network (host/connect), never a
+  whole Docker range, because any container in that range could otherwise
+  skip Connect's sign-in. The agent enforces session, role and Origin checks.
+
+Every listener serves at most ``MAX_CONNECTIONS`` connections at a time and
+gives each request ``REQUEST_DEADLINE_S`` from its first byte to its response,
+so slow clients cannot pin threads or starve the RTCM path.
 
 State-changing requests additionally need ``Content-Type: application/json``
 and, when the browser sends ``Origin``, an Origin whose host matches Host.
@@ -21,6 +26,7 @@ import ipaddress
 import json
 import logging
 import socket
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -31,12 +37,18 @@ from urllib.parse import urlsplit
 
 from host.mowgli_base import __version__
 from host.mowgli_base.auth import BasicAuth
+from host.mowgli_base.deadline import DeadlineReaper
 from host.mowgli_base.lora_client import COMMAND_ID, COMMANDS, LoraClient, LoraPoller
 
 LOG = logging.getLogger(__name__)
 IP_FREEBIND = getattr(socket, "IP_FREEBIND", 15)
 MAX_BODY_BYTES = 1024
 COMMAND_MIN_INTERVAL_S = 1.0
+MAX_CONNECTIONS = 16  # per listener
+REQUEST_DEADLINE_S = 20.0
+RTCM_FRESH_S = 5.0
+#: The LoRa service must have finished sending an RTCM frame this recently.
+LORA_ON_AIR_S = 10.0
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "[::1]", "::1"}
 STATIC_FILES = {
     "app.js": "text/javascript; charset=utf-8",
@@ -90,15 +102,48 @@ class AppContext:
             for name in ("index.html", *STATIC_FILES)
         }
 
+    def lora_delivery(self) -> dict[str, Any]:
+        """Whether the LoRa service is putting RTCM on the air, from its own report.
+
+        A connected reader on the RTCM output says nothing: a stalled LoRa
+        process keeps its socket open while the kernel buffers the stream.
+        """
+        snapshot = self.lora_poller.snapshot()
+        polled_age = snapshot["polled_age_s"]
+        state, sent_age = "on_air", None
+        if polled_age is None:
+            state = "not_polled_yet"
+        elif polled_age > self.lora_poller.stale_after_s:
+            state = "poll_stalled"
+        elif not snapshot["health"]["reachable"]:
+            state = "unreachable"
+        elif not snapshot["status"].get("available"):
+            state = str(snapshot["status"].get("reason") or "status_unavailable")
+        else:
+            value = snapshot["status"]["rtcm"].get("last_frame_age_s")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                sent_age = round(float(value) + polled_age, 2)
+            if sent_age is None:
+                state = "nothing_sent_yet"
+            elif sent_age > LORA_ON_AIR_S:
+                state = "not_transmitting"
+        return {"on_air": state == "on_air", "state": state, "sent_age_s": sent_age}
+
     def health(self) -> dict[str, Any]:
         age = self.status.last_frame_age()
         source = self.source.snapshot()
-        fresh = age is not None and age < 5.0
+        fresh = age is not None and age < RTCM_FRESH_S
+        gnss_ok = bool(self.source.alive and source["connected"] and fresh)
+        lora = self.lora_delivery()
         return {
-            "ok": bool(self.source.alive and source["connected"] and fresh),
+            "ok": gnss_ok and lora["on_air"],
+            "gnss_ok": gnss_ok,
             "gnss_connected": source["connected"],
             "rtcm_fresh": fresh,
             "last_rtcm_age_s": age,
+            "lora_on_air": lora["on_air"],
+            "lora_state": lora["state"],
+            "lora_last_sent_age_s": lora["sent_age_s"],
         }
 
     def output_summary(self) -> dict[str, Any]:
@@ -158,6 +203,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: Any) -> None:
         LOG.debug("%s %s - " + format, self.policy.name, self.client_address[0], *args)
+
+    def handle_one_request(self) -> None:
+        # Armed per request: an idle keep-alive connection is closed by
+        # ``timeout`` first; a request trickled byte by byte hits the deadline.
+        reaper: DeadlineReaper = self.server.reaper  # type: ignore[attr-defined]
+        reaper.arm(self.connection, REQUEST_DEADLINE_S)
+        try:
+            super().handle_one_request()
+        finally:
+            reaper.disarm(self.connection)
 
     # --- responses ----------------------------------------------------------
     def _send(
@@ -347,18 +402,58 @@ class Handler(BaseHTTPRequestHandler):
 class _Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 16
+    max_connections = MAX_CONNECTIONS
 
     def __init__(
         self, address: tuple[str, int], handler: type, *, freebind: bool
     ) -> None:
         self._freebind = freebind
+        self._slots = threading.BoundedSemaphore(self.max_connections)
+        self.rejected_busy = 0
         super().__init__(address, handler)
+        self.reaper = DeadlineReaper(f"http-{address[1]}")
 
     def server_bind(self) -> None:
         if self._freebind:
-            # Bind the Docker gateway address even before docker0 exists.
+            # Bind the Connect network's gateway address before Docker creates it.
             self.socket.setsockopt(socket.IPPROTO_IP, IP_FREEBIND, 1)
         super().server_bind()
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        if not self._slots.acquire(blocking=False):
+            self.rejected_busy += 1
+            try:
+                request.setblocking(False)
+                request.send(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n"
+                    b"Connection: close\r\nRetry-After: 2\r\n\r\n"
+                )
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if isinstance(sys.exc_info()[1], OSError):
+            # The client went away, or was cut off at the request deadline.
+            LOG.debug("HTTP connection from %s ended early", client_address[0])
+            return
+        LOG.exception("HTTP handler failed for %s", client_address[0])
+
+    def server_close(self) -> None:
+        super().server_close()
+        self.reaper.close()
 
 
 def make_server(policy: ListenerPolicy, context: AppContext) -> ThreadingHTTPServer:

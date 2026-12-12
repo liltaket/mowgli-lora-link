@@ -143,6 +143,7 @@ class LoraClientTokenTest(unittest.TestCase):
             token_file = os.path.join(directory, "api-token")
             with open(token_file, "w") as handle:
                 handle.write("c" * 64 + "\n")
+            os.chmod(token_file, 0o600)
             client = LoraClient(url, timeout=2, token_file=token_file)
             self.assertEqual(202, client.send_command("stop")[0])
             client.command_state("0" * 16)
@@ -156,3 +157,76 @@ class LoraClientTokenTest(unittest.TestCase):
             ],
             seen,
         )
+
+    def test_exposed_or_symlinked_token_is_not_sent(self):
+        import os
+        import tempfile
+
+        url, seen = self.serve()
+        with tempfile.TemporaryDirectory() as directory:
+            token_file = os.path.join(directory, "api-token")
+            with open(token_file, "w") as handle:
+                handle.write("c" * 64 + "\n")
+            os.chmod(token_file, 0o640)
+            client = LoraClient(url, timeout=2, token_file=token_file)
+            with self.assertLogs("host.mowgli_base.lora_client", "WARNING") as logs:
+                client.send_command("stop")
+            self.assertIn("0640", logs.output[0])
+            os.chmod(token_file, 0o600)
+            link = os.path.join(directory, "link")
+            os.symlink(token_file, link)
+            LoraClient(url, timeout=2, token_file=link).send_command("stop")
+        self.assertEqual([("POST", None), ("POST", None)], seen)
+
+
+class LoraClientTransportTest(unittest.TestCase):
+    """The command token must never leave the host, and no call may hang."""
+
+    def test_refuses_non_loopback_urls(self):
+        for url in ("http://192.168.1.10:9608", "http://localhost:9608",
+                    "http://u:p@127.0.0.1:9608", "https://127.0.0.1:9608"):  # fmt: skip
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                LoraClient(url)
+
+    def test_ignores_proxy_environment(self):
+        import os
+        from unittest import mock
+
+        api = FakeLoraApi()
+        server = api.serve()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        proxy = f"http://127.0.0.1:{free_port()}"  # nothing listens there
+        with mock.patch.dict(os.environ, {"http_proxy": proxy, "HTTP_PROXY": proxy,
+                                          "no_proxy": "", "NO_PROXY": ""}):  # fmt: skip
+            client = LoraClient(f"http://127.0.0.1:{server.server_address[1]}")
+            self.assertTrue(client.healthz()["reachable"])
+
+    def test_a_trickling_response_is_cut_at_the_deadline(self):
+        import threading
+
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        self.addCleanup(listener.close)
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+
+        def trickle():
+            client, _ = listener.accept()
+            with client:
+                client.recv(4096)
+                client.sendall(b"HTTP/1.1 200 OK\r\nX-Slow: ")
+                while not stop.wait(0.1):  # one byte per 100 ms, never a full line
+                    try:
+                        client.sendall(b"x")
+                    except OSError:
+                        return
+
+        threading.Thread(target=trickle, daemon=True).start()
+        client = LoraClient(
+            f"http://127.0.0.1:{listener.getsockname()[1]}", timeout=0.6
+        )
+        started = time.monotonic()
+        self.assertEqual("unreachable", client.status()["reason"])
+        self.assertLess(time.monotonic() - started, 1.5)

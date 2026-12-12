@@ -8,11 +8,17 @@ UNVERIFIED: no command here has been sent to a real receiver by this project.
 References:
 
 - Unicore "N4 Products Commands and Logs Reference Book" R1.1 (2023-05):
-  ``MODE BASE`` (fixed LLA or ECEF; ``TIME`` for survey-in), ``RTCMxxxx
-  [port] period``, ``UNLOG``, ``SAVECONFIG``. RTCM1230 is not in R1.1's
-  supported-message list even though deployed UM98x bases emit it.
+  ``MODE BASE`` (fixed LLA or ECEF; ``TIME`` for survey-in, at most 3600 s
+  per table 3-5), ``RTCMxxxx [port] period``, ``UNLOG``, ``SAVECONFIG``.
+  RTCM1230 is not in R1.1's supported-message list even though deployed
+  UM98x bases emit it.
 - u-blox "F9 HPG 1.32 Interface Description" (UBX-22008968 R01):
-  UBX-CFG-VALSET, CFG-TMODE-*, CFG-MSGOUT-RTCM_3X_*, CFG-MSGOUT-UBX_NAV_SVIN.
+  UBX-CFG-VALSET, CFG-TMODE-*, CFG-MSGOUT-RTCM_3X_*, CFG-MSGOUT-UBX_NAV_SVIN,
+  CFG-<port>OUTPROT-UBX/RTCM3X (UART2 defaults to RTCM3 output only).
+
+``apply`` never persists a partial configuration: the u-blox plan is one
+atomic VALSET, and Unicore ``SAVECONFIG`` is sent only after every earlier
+command was acknowledged.
 """
 
 from __future__ import annotations
@@ -38,6 +44,7 @@ RTCM_EPHEMERIS = (1019, 1020, 1042, 1044, 1045, 1046)
 RTCM_MSM_UNWANTED = (1104, 1107, 1114, 1117)
 STATION_INTERVAL_S = 10
 OBSERVATION_INTERVAL_S = 1
+UNICORE_MAX_SURVEY_S = 3600  # MODE BASE TIME limit, N4 reference table 3-5
 
 
 @dataclass(frozen=True)
@@ -107,6 +114,10 @@ def unicore_plan(
     target = f" {port}" if port else ""
     plan = ReceiverPlan("um98x")
     if position.mode == "survey-in":
+        if position.survey_seconds > UNICORE_MAX_SURVEY_S:
+            raise ValueError(
+                f"Unicore MODE BASE TIME accepts at most {UNICORE_MAX_SURVEY_S} s"
+            )
         plan.text_commands.append(f"MODE BASE TIME {position.survey_seconds}")
         plan.notes.append(
             "Unicore self-optimising base: the receiver averages its own position "
@@ -182,6 +193,11 @@ _MSGOUT = {
     "4072_1": (0x20910382, 0x20910383, 0x20910384),
     "NAV_SVIN": (0x20910089, 0x2091008A, 0x2091008B),
 }
+# CFG-<port>OUTPROT-*: (UART1, UART2, USB); HPG 1.32 section 6.9.
+_OUTPROT = {
+    "UBX": (0x10740001, 0x10760001, 0x10780001),
+    "RTCM3X": (0x10740004, 0x10760004, 0x10780004),
+}
 LAYER_RAM, LAYER_BBR, LAYER_FLASH = 1, 2, 4
 
 
@@ -237,8 +253,6 @@ def ublox_plan(
         tmode.append(
             (_TMODE["FIXED_POS_ACC"], round(position.fixed_accuracy_m * 10000))
         )
-    plan.ubx_frames.append(encode_valset(tmode, layers))
-
     rates = {
         "1005": STATION_INTERVAL_S,
         **{str(message): OBSERVATION_INTERVAL_S for message in RTCM_MSM4},
@@ -248,10 +262,15 @@ def ublox_plan(
         "4072_1": 0,
         "NAV_SVIN": 1,
     }
-    plan.ubx_frames.append(
-        encode_valset(
-            [(_MSGOUT[name][index], rate) for name, rate in rates.items()], layers
-        )
+    # One VALSET: the receiver applies all of it or none of it (ACK or NAK),
+    # so a rejected key can never leave a half-configured or half-saved base.
+    output = [(_OUTPROT[name][index], 1) for name in ("UBX", "RTCM3X")]
+    messages = [(_MSGOUT[name][index], rate) for name, rate in rates.items()]
+    plan.ubx_frames.append(encode_valset(tmode + output + messages, layers))
+    plan.notes.append(
+        f"Enables UBX and RTCM3 output on {port} (UART2 has UBX output off by "
+        "default, which would hide NAV-SVIN). NMEA output is left as it is; it "
+        "is off by default on UART2, so the status page then shows no fix details."
     )
     plan.notes.append(
         "Output rates count navigation epochs; the values assume the default "
@@ -287,10 +306,15 @@ class ApplyResult:
     acknowledged: int = 0
     rejected: int = 0
     replies: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+
+    @property
+    def all_acknowledged(self) -> bool:
+        return self.rejected == 0 and self.acknowledged == self.sent
 
     @property
     def ok(self) -> bool:
-        return self.rejected == 0 and self.acknowledged == self.sent
+        return self.all_acknowledged and not self.skipped
 
 
 def apply(
@@ -322,9 +346,16 @@ def apply(
         return None
 
     for command in plan.text_commands:
+        word = command.split()[0].upper()
+        if word == "SAVECONFIG" and not result.all_acknowledged:
+            # Persisting now would make a partial configuration survive restarts.
+            result.skipped.append(command)
+            result.replies.append(
+                "SAVECONFIG not sent: an earlier command was rejected or unanswered"
+            )
+            continue
         port.write(command.encode("ascii") + b"\r\n")
         result.sent += 1
-        word = command.split()[0].upper()
 
         def unicore_reply(message: object, word: str = word) -> bool | None:
             text = getattr(message, "text", "")
@@ -337,7 +368,13 @@ def apply(
             result.acknowledged += 1
         elif verdict is False:
             result.rejected += 1
-    for frame in plan.ubx_frames:
+    for number, frame in enumerate(plan.ubx_frames):
+        if not result.all_acknowledged:
+            result.skipped.extend(
+                f"UBX frame {later + 1}"
+                for later in range(number, len(plan.ubx_frames))
+            )
+            break
         port.write(frame)
         result.sent += 1
 

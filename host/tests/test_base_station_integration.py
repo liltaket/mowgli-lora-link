@@ -125,7 +125,10 @@ class BaseStationIntegrationTest(unittest.TestCase):
         url = f"http://127.0.0.1:{self.http_port}/api/v1/status"
         with urllib.request.urlopen(url, timeout=3) as response:
             status = json.loads(response.read())
-        self.assertTrue(status["health"]["ok"])
+        # Receiver side healthy; overall not, because no LoRa service answers.
+        self.assertTrue(status["health"]["gnss_ok"])
+        self.assertFalse(status["health"]["ok"])
+        self.assertEqual("unreachable", status["health"]["lora_state"])
         self.assertEqual(1, status["rtcm"]["outputs"]["tcp"]["clients"])
         self.assertEqual("single", status["gnss"]["fix"]["quality_name"])
         self.assertAlmostEqual(
@@ -136,7 +139,15 @@ class BaseStationIntegrationTest(unittest.TestCase):
 
     def test_reconnects_after_receiver_drop(self):
         app, receiver = self.make_app()
-        self.assertTrue(wait_for(lambda: app.source.snapshot()["connected"]))
+        # The fake receiver records its client on its own accept thread, which
+        # may run after the service already reports the connection.
+        self.assertTrue(
+            wait_for(
+                lambda: (
+                    receiver.client is not None and app.source.snapshot()["connected"]
+                )
+            )
+        )
         receiver.client.close()
         receiver.socket.close()
         self.assertTrue(wait_for(lambda: not app.source.snapshot()["connected"]))
@@ -163,6 +174,13 @@ class BaseStationIntegrationTest(unittest.TestCase):
         denied = ntrip(b"GET /BASE HTTP/1.0\r\n\r\n")
         self.assertTrue(denied.recv(4096).startswith(b"HTTP/1.1 401"))
         denied.close()
+        # Non-ASCII credentials used to raise on the receiver thread and drop
+        # the receiver connection.
+        malformed = ntrip(
+            b"GET /BASE HTTP/1.0\r\nAuthorization: Basic \xe9\xe9\r\n\r\n"
+        )
+        self.assertTrue(malformed.recv(4096).startswith(b"HTTP/1.1 401"))
+        malformed.close()
         token = base64.b64encode(b"rover:rover-password")
         rover = ntrip(
             b"GET /BASE HTTP/1.0\r\nAuthorization: Basic " + token + b"\r\n\r\n"
@@ -176,6 +194,8 @@ class BaseStationIntegrationTest(unittest.TestCase):
         while len(data) < sum(map(len, frames)):
             data += rover.recv(65536)
         self.assertEqual(b"".join(frames), data)
+        self.assertEqual(1, app.source.snapshot()["connects"])
+        self.assertTrue(app.healthy_for_watchdog())
 
 
 class SerialSourceTest(unittest.TestCase):
@@ -224,6 +244,48 @@ class SerialSourceTest(unittest.TestCase):
         self.assertEqual("/dev/ttyFAKE", device)
         self.assertTrue(kwargs["exclusive"])
         self.assertEqual(460800, kwargs["baudrate"])
+
+
+class DispatchGuardTest(unittest.TestCase):
+    def test_status_failure_does_not_stop_forwarding(self):
+        from host.mowgli_base.config import GnssSourceConfig
+        from host.mowgli_base.gnss_source import GnssSource
+        from host.mowgli_lora.metrics import Metrics
+        from host.mowgli_lora.rtcm import RtcmFrame
+
+        class BrokenStatus:
+            def on_rtcm(self, frame):
+                raise ZeroDivisionError("decoder bug")
+
+        class Sink:
+            def __init__(self):
+                self.raw = []
+
+            def publish(self, raw, now=None):
+                self.raw.append(raw)
+                return 1
+
+            def flush(self, now=None):
+                pass
+
+            def close(self):
+                pass
+
+        sink, metrics = Sink(), Metrics()
+        source = GnssSource(
+            GnssSourceConfig("tcp", host="127.0.0.1", port=1),
+            BrokenStatus(),
+            [sink],
+            metrics,
+        )
+        frames = [
+            RtcmFrame(synthetic_rtcm(1074, 60, seed=i), 1074, float(i))
+            for i in range(3)
+        ]
+        with self.assertLogs("host.mowgli_base.gnss_source", "ERROR"):
+            source._dispatch(frames)
+        self.assertEqual([frame.raw for frame in frames], sink.raw)
+        self.assertEqual(3, metrics.snapshot()["status_update_errors"])
 
 
 if __name__ == "__main__":

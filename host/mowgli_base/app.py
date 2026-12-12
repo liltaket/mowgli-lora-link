@@ -118,6 +118,8 @@ class BaseStationApp:
         self.threads: list[threading.Thread] = []
 
     def start(self) -> None:
+        if self.ntrip:
+            self.ntrip.start()
         self.source.start()
         self.lora_poller.start()
         for policy, server in self.servers:
@@ -137,6 +139,8 @@ class BaseStationApp:
             self.source.alive
             and heartbeat_age < HEARTBEAT_LIMIT_S
             and all(thread.is_alive() for thread in self.threads)
+            and all(server.reaper.alive for _, server in self.servers)
+            and (self.ntrip is None or self.ntrip.alive)
         )
 
     def close(self) -> None:
@@ -175,13 +179,14 @@ def run(config: BaseStationConfig) -> int:
                 continue
             notifier.watchdog()
             health = app.context.health()
-            text = (
-                "receiver connected, RTCM fresh"
-                if health["ok"]
-                else "receiver connected, no fresh RTCM"
-                if health["gnss_connected"]
-                else "waiting for receiver"
-            )
+            if health["ok"]:
+                text = "receiver connected, corrections on air"
+            elif health["gnss_ok"]:
+                text = f"RTCM fresh, LoRa not transmitting ({health['lora_state']})"
+            elif health["gnss_connected"]:
+                text = "receiver connected, no fresh RTCM"
+            else:
+                text = "waiting for receiver"
             if text != last_status:
                 notifier.status(text)
                 LOG.info("status: %s", text)
@@ -264,9 +269,12 @@ def _receiver_apply(args: argparse.Namespace) -> int:
     for reply in result.replies:
         print(reply)
     print(
-        f"sent {result.sent}, acknowledged {result.acknowledged}, rejected {result.rejected}",
+        f"sent {result.sent}, acknowledged {result.acknowledged}, "
+        f"rejected {result.rejected}, not sent {len(result.skipped)}",
         file=sys.stderr,
     )
+    if result.skipped:
+        print("not sent after a failure: " + ", ".join(result.skipped), file=sys.stderr)
     return 0 if result.ok else 1
 
 

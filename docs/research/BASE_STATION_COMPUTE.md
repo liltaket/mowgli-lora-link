@@ -300,7 +300,9 @@ local benchmark above **[M]**:
   reach exactly the IPv4 address and port of `MC_UPSTREAM`, nothing else on
   private networks. The default upstream is `host.docker.internal`, the Docker
   host gateway, so an app on the host must listen on that gateway address
-  (not only 127.0.0.1) for the agent to reach it.
+  (not only 127.0.0.1) for the agent to reach it. (The base station's
+  `host/connect` file gives the agent its own network and fixed address
+  instead, so the app can trust exactly one peer; see BASE_STATION.md.)
 
 ## Recommendation
 

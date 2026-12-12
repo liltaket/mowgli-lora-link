@@ -105,6 +105,7 @@ class GnssSource:
         self.last_error: str | None = None
         self.connects = 0
         self.heartbeat = time.monotonic()
+        self._status_error_logged = False
         self._thread = threading.Thread(
             target=self._run, name="gnss-source", daemon=True
         )
@@ -157,22 +158,32 @@ class GnssSource:
         for sink in self.sinks:
             sink.flush(now)
 
+    def _status(self, update: Callable[[Any], None], message: Any) -> None:
+        """Feed the status page; a decoding bug must never stop RTCM forwarding."""
+        try:
+            update(message)
+        except Exception:
+            self.metrics.add("status_update_errors")
+            if not self._status_error_logged:
+                LOG.exception("status update failed for %s", type(message).__name__)
+                self._status_error_logged = True
+
     def _dispatch(self, messages: list[Any]) -> None:
         for message in messages:
             if isinstance(message, RtcmFrame):
                 for sink in self.sinks:
                     sink.publish(message.raw, message.received_at)
-                self.status.on_rtcm(message)
+                self._status(self.status.on_rtcm, message)
                 self.metrics.add("rtcm_frames_in")
                 self.metrics.add("rtcm_bytes_in", len(message.raw))
             elif isinstance(message, NmeaSentence):
-                self.status.on_nmea(message)
+                self._status(self.status.on_nmea, message)
                 self.metrics.add("nmea_sentences_in")
             elif isinstance(message, UbxMessage):
-                self.status.on_ubx(message)
+                self._status(self.status.on_ubx, message)
                 self.metrics.add("ubx_messages_in")
             elif isinstance(message, UnicoreLine):
-                self.status.on_unicore(message)
+                self._status(self.status.on_unicore, message)
                 self.metrics.add("vendor_lines_in")
 
     def _run(self) -> None:

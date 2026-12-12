@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from host.mowgli_base.auth import parse_password_hash
+from host.mowgli_base.lora_client import loopback_endpoint
 
 RECEIVERS = ("generic", "um98x", "zed-f9p")
 
@@ -55,10 +56,19 @@ class LanHttpConfig:
 
 @dataclass(frozen=True)
 class ConnectHttpConfig:
+    """Listener for the Mowgli Connect agent on its own Compose network.
+
+    Defaults match host/connect/docker-compose.yaml: network
+    172.31.254.0/29, gateway (this host) .1, agent container .2.
+    """
+
     enabled: bool = False
-    bind: str = "172.17.0.1"
+    bind: str = "172.31.254.1"
     port: int = 4006
-    allowed_peers: tuple[str, ...] = ("172.16.0.0/12",)
+    allowed_peers: tuple[str, ...] = ("172.31.254.2/32",)
+
+
+MAX_LORA_TIMEOUT_S = 10.0  # well inside the HTTP request deadline
 
 
 @dataclass(frozen=True)
@@ -225,18 +235,27 @@ def _http(
         peers = connect.get("allowed_peers", list(ConnectHttpConfig.allowed_peers))
         if not isinstance(peers, list) or not peers:
             raise ValueError("http.connect.allowed_peers must be a non-empty list")
+        networks = []
         for peer in peers:
             try:
-                ipaddress.ip_network(peer, strict=False)
+                network = ipaddress.ip_network(peer, strict=False)
             except (TypeError, ValueError) as exc:
                 raise ValueError(
-                    f"http.connect.allowed_peers: bad network {peer}"
+                    f"http.connect.allowed_peers: bad address {peer}"
                 ) from exc
+            # The agent forwards only signed-in users; any other peer allowed
+            # here would reach the UI and robot commands without signing in.
+            if network.num_addresses != 1:
+                raise ValueError(
+                    f"http.connect.allowed_peers: {peer} is a range; list only the "
+                    "agent container's fixed address (see host/connect)"
+                )
+            networks.append(str(network))
         connect_cfg = ConnectHttpConfig(
             True,
-            _ipv4(connect.get("bind", "172.17.0.1"), "http.connect.bind"),
+            _ipv4(connect.get("bind", ConnectHttpConfig.bind), "http.connect.bind"),
             _port(connect.get("port", 4006), "http.connect.port"),
-            tuple(str(peer) for peer in peers),
+            tuple(networks),
         )
     return local_cfg, lan_cfg, connect_cfg
 
@@ -284,12 +303,17 @@ def parse(data: object) -> BaseStationConfig:
     lora = _mapping(root.get("lora"), "lora")
     _unknown(lora, {"url", "poll_seconds", "timeout_seconds", "token_file"}, "lora")
     url = _string(lora.get("url", LoraConfig.url), "lora.url")
-    if not url.startswith("http://"):
-        raise ValueError("lora.url must be an http:// URL")
+    try:
+        loopback_endpoint(url)
+    except ValueError as exc:
+        raise ValueError(f"lora.url: {exc}") from exc
+    timeout = _positive(lora.get("timeout_seconds", 2.0), "lora.timeout_seconds")
+    if timeout > MAX_LORA_TIMEOUT_S:
+        raise ValueError(f"lora.timeout_seconds must be at most {MAX_LORA_TIMEOUT_S:g}")
     lora_cfg = LoraConfig(
         url.rstrip("/"),
         _positive(lora.get("poll_seconds", 2.0), "lora.poll_seconds"),
-        _positive(lora.get("timeout_seconds", 2.0), "lora.timeout_seconds"),
+        timeout,
         _string(lora.get("token_file", LoraConfig.token_file), "lora.token_file"),
     )
     if not lora_cfg.token_file.startswith("/"):

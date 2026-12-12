@@ -25,7 +25,7 @@ GNSS antenna (fixed, surveyed)
                     RTCM3 on TCP 127.0.0.1:2101 ┘   │        └ HTTP: status page and API
                                                 │   │            127.0.0.1:8086 (local)
                                    mowgli-lora-base │            LAN :8087 (opt-in, password)
-                                    │   HTTP 127.0.0.1:9608      172.17.0.1:4006 (Mowgli Connect)
+                                    │   HTTP 127.0.0.1:9608      172.31.254.1:4006 (Mowgli Connect)
                     USB             │   (status, robot commands)
                          XIAO ESP32-S3 LoRa modem  ))) 869 MHz )))  robot
 ```
@@ -129,7 +129,8 @@ the safe ones:
 | `rtcm_output` | `127.0.0.1:2101` | Only local programs (`mowgli-lora-base`) read the raw stream. |
 | `http.local` | `127.0.0.1:8086`, no password | Loopback only; must be a loopback address. Requests whose `Host` header is not a loopback name are refused, so a web page cannot reach it through DNS rebinding. |
 | `http.lan` | off | When on, every request needs HTTP Basic credentials (`username` + `password_hash`). It is plain HTTP: anyone on the network can read the traffic and the password. Prefer SSH forwarding or Mowgli Connect. |
-| `http.connect` | off | For the Mowgli Connect agent; see below. |
+| `http.connect` | off | For the Mowgli Connect agent; see below. Serves only the agent container's fixed address; ranges are refused. |
+| `lora.url` | `http://127.0.0.1:9608` | Must be a loopback address: the robot-command token is sent there, never through a proxy or a redirect. |
 | `ntrip` | off | Optional NTRIP caster for other rovers, with its own credentials. Plain TCP. |
 | `robot_commands.enabled` | `false` | The page shows the buttons disabled until this is `true`. |
 
@@ -140,9 +141,16 @@ mowgli-base-station hash-password
 ```
 
 The service runs as `Type=notify` with a 30 s systemd watchdog. It withholds
-the watchdog ping only when its own receiver or HTTP threads stop; a missing
-or unplugged receiver is reported on the page and in `/healthz` (HTTP 503),
-not "fixed" by restarting.
+the watchdog ping only when one of its own threads stops (receiver, HTTP,
+NTRIP handshakes); a missing receiver or a LoRa service that stopped
+transmitting is reported on the page and in `/healthz` (HTTP 503), not
+"fixed" by restarting this service.
+
+Each HTTP listener serves at most 16 connections at a time (more get 503)
+and gives every request 20 s from its first byte to the response. Slow or
+hostile clients on one listener therefore cannot use up the board or delay
+the RTCM stream. The NTRIP caster accepts clients and checks passwords on its
+own thread, for the same reason.
 
 ### API
 
@@ -150,7 +158,7 @@ All responses are JSON and uncached.
 
 | Method and path | Returns |
 | --- | --- |
-| `GET /healthz` | `{"ok", "gnss_connected", "rtcm_fresh", "last_rtcm_age_s"}`; 200 when RTCM arrived in the last 5 s, else 503 |
+| `GET /healthz` | `{"ok", "gnss_ok", "gnss_connected", "rtcm_fresh", "last_rtcm_age_s", "lora_on_air", "lora_state", "lora_last_sent_age_s"}`; 200 only when RTCM arrived from the receiver in the last 5 s **and** the LoRa service reports a frame sent over the air in the last 10 s, else 503. `lora_state` says why not: `unreachable`, `poll_stalled`, `not_transmitting`, `nothing_sent_yet`, `not_implemented` |
 | `GET /api/v1/status` | Everything below in one object, as the page uses it |
 | `GET /api/v1/gnss` | Receiver connection, fix (GGA), RMC validity, DOP (GSA), satellites in view (GSV), survey-in (UBX-NAV-SVIN), broadcast position (RTCM 1005/1006) |
 | `GET /api/v1/rtcm` | Frame and byte counts, rate over 10 s, per-type count, interval and age, output clients |
@@ -186,8 +194,10 @@ sudo systemctl start mowgli-base-station
 
 `apply` refuses to run without `--yes`, opens the port exclusively, sends each
 command and reports the receiver's replies (Unicore `response: OK`, u-blox
-UBX-ACK-ACK/NAK). Without `--save` the receiver forgets the configuration at
-power-off. Prefer a fixed position (`--ecef` or `--lla`) once you know the
+UBX-ACK-ACK/NAK). It never saves a partial configuration: the u-blox plan is a
+single VALSET that the receiver applies whole or not at all, and Unicore
+`SAVECONFIG` is sent only when every earlier command was acknowledged.
+Without `--save` the receiver forgets the configuration at power-off. Prefer a fixed position (`--ecef` or `--lla`) once you know the
 antenna's coordinate: a survey-in is repeated after every restart and can
 shift the base by decimetres to metres each time.
 
@@ -209,7 +219,7 @@ about 1 kB/s.
 Vendor sources and what is not verified:
 
 - Unicore "N4 Products Commands and Logs Reference Book" R1.1 (2023-05):
-  `MODE BASE TIME <s>`, `MODE BASE <x> <y> <z>`, `RTCMxxxx [port] <period>`,
+  `MODE BASE TIME <s>` (at most 3600 s, table 3-5), `MODE BASE <x> <y> <z>`, `RTCMxxxx [port] <period>`,
   `UNLOG [port] <message>`, `SAVECONFIG`. RTCM1230 is not in R1.1's list of
   supported messages, although deployed UM98x bases send it; if the receiver
   rejects the command, use `--no-1230`. The reply format used to check
@@ -219,7 +229,10 @@ Vendor sources and what is not verified:
   survey-in duration and accuracy limit) and CFG-MSGOUT-RTCM_3X_* rates for the
   chosen port. Output rates are per navigation epoch, so the intervals assume
   the default 1 Hz rate. The ZED-F9P does not output ephemerides or 1033.
-  NAV-SVIN output is enabled so the page can show survey-in progress.
+  NAV-SVIN output is enabled so the page can show survey-in progress, and the
+  port's UBX and RTCM3 output protocols are switched on
+  (CFG-<port>OUTPROT-UBX/RTCM3X): UART2 ships with UBX output off. NMEA
+  output is left alone; it is off by default on UART2.
 - The height datum of `MODE BASE <lat> <lon> <height>` is not stated in the
   Unicore manual. The tool therefore converts `--lla` to ECEF (ellipsoidal
   height) for both receivers.
@@ -294,10 +307,12 @@ Setup:
 
 1. Install Docker Engine with the Compose plugin (`docker compose`).
 2. In `/etc/mowgli-lora/base-station.yaml` set `http.connect.enabled: true`
-   and restart the service. It then also listens on the Docker host-gateway
-   address `172.17.0.1:4006` and serves only clients from Docker bridge
-   networks (`172.16.0.0/12`); other hosts get 403. If Docker uses another
-   address pool, set `bind` and `allowed_peers` to match.
+   and restart the service. It then also listens on `172.31.254.1:4006`, the
+   gateway of the agent's own Compose network, and serves only
+   `172.31.254.2`, the agent's fixed address on it; everything else gets 403.
+   If that subnet collides with a local network, change it in the Compose
+   file and `http.connect.bind` / `allowed_peers` together. `allowed_peers`
+   accepts single addresses only, never a range.
 3. Copy `host/connect/docker-compose.yaml` and `host/connect/env.example`
    (renamed `.env`) to a directory such as `~/mowgli-base-connect`, set
    `MC_RELAY_URL` and `MC_ROBOT_NAME`, and run `docker compose up -d`.
@@ -310,14 +325,27 @@ Setup:
 
 The agent signs users in, checks their role and the request `Origin` before it
 forwards anything, so the `connect` listener has no password of its own. It
-relies on that listener being reachable only from the Docker bridge.
+relies on only the agent being able to reach it. That is why the agent gets a
+network of its own with a fixed address, rather than the listener trusting a
+Docker address range: any other container in such a range could otherwise
+call the API, robot commands included, without signing in. A host on the LAN
+that forges the agent's source address gets no reply, because replies to
+`172.31.254.2` are routed to the agent's bridge; a TCP connection cannot be
+completed that way.
 
 What was checked locally: the agent image in the generic profile in front of
 the page, with a fake relay, sign-in by grant, 401 without a session, owner
 `GET`s through the agent, and the agent's added headers. The page has a
 `<head>`, so the agent can inject its WebSocket helper, and the page's
-Content-Security-Policy allows same-origin scripts. Pairing with the real
-relay and a real tunnel has not been tried.
+Content-Security-Policy allows same-origin scripts. The network in
+`host/connect/docker-compose.yaml` was also checked on a development host
+with Docker 29: the service bound `172.31.254.1:4006` before the network
+existed; a container at `172.31.254.2` got 200, while one at `172.31.254.3` on
+the same network and one on Docker's default bridge got 403. The real agent
+image started with that file, installed its egress lock for
+`172.31.254.1:4006`, and reached the page as the agent user, while the
+cloudflared user could not. Pairing with the real relay and a real tunnel
+has not been tried.
 
 Suggestions for the Mowgli Connect project (not changed here):
 

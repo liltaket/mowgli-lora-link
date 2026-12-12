@@ -78,7 +78,54 @@ class ConfigTest(unittest.TestCase):
             )
 
 
+class ConnectAndLoraConfigTest(unittest.TestCase):
+    def test_connect_defaults_to_the_agent_address_only(self):
+        config = parse({"gnss": SERIAL, "http": {"connect": {"enabled": True}}})
+        self.assertEqual("172.31.254.1", config.http_connect.bind)
+        self.assertEqual(("172.31.254.2/32",), config.http_connect.allowed_peers)
+
+    def test_connect_rejects_address_ranges(self):
+        for peers in (
+            ["172.16.0.0/12"],
+            ["172.31.254.0/29"],
+            ["172.31.254.2", "10.0.0.0/8"],
+        ):
+            with self.subTest(peers=peers), self.assertRaisesRegex(ValueError, "range"):
+                parse({"gnss": SERIAL, "http": {"connect": {"enabled": True, "allowed_peers": peers}}})  # fmt: skip
+
+    def test_lora_url_must_be_loopback(self):
+        for url in (
+            "http://192.168.1.10:9608",
+            "http://localhost:9608",
+            "http://user:secret@127.0.0.1:9608",
+            "https://127.0.0.1:9608",
+            "http://127.0.0.1:9608/api",
+            "http://example.com",
+        ):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                parse({"gnss": SERIAL, "lora": {"url": url}})
+        for url in ("http://127.0.0.2:9608", "http://[::1]:9608"):
+            self.assertEqual(
+                url, parse({"gnss": SERIAL, "lora": {"url": url}}).lora.url
+            )
+
+    def test_lora_timeout_is_capped(self):
+        with self.assertRaises(ValueError):
+            parse({"gnss": SERIAL, "lora": {"timeout_seconds": 11}})
+
+
 class AuthTest(unittest.TestCase):
+    def test_malformed_basic_header_is_refused_not_raised(self):
+        auth = BasicAuth("rover", hash_password("rover-password", iterations=60_000))
+        for header in (
+            "Basic \u00e9\u00e9",
+            "Basic !!!",
+            "Basic " + "QQ" * 3,
+            "Bearer x",
+        ):
+            with self.subTest(header=header):
+                self.assertFalse(auth.check(header))
+
     def test_hash_and_verify(self):
         encoded = hash_password("s3cret-password", iterations=60_000)
         self.assertTrue(verify_password("s3cret-password", encoded))

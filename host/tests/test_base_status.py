@@ -1,3 +1,4 @@
+import json
 import struct
 import unittest
 
@@ -55,6 +56,28 @@ class GeodesyTest(unittest.TestCase):
         self.assertIsNone(decode_nav_svin(payload[:-1]))
 
 
+class PoleTest(unittest.TestCase):
+    POLAR_RADIUS_M = 6356752.314245
+
+    def test_poles_and_origin_are_defined(self):
+        lat, _, height = ecef_to_lla(0.0, 0.0, self.POLAR_RADIUS_M + 10.0)
+        self.assertAlmostEqual(90.0, lat, places=9)
+        self.assertAlmostEqual(10.0, height, places=3)
+        lat, _, height = ecef_to_lla(0.0, 0.0, -(self.POLAR_RADIUS_M + 10.0))
+        self.assertAlmostEqual(-90.0, lat, places=9)
+        self.assertAlmostEqual(10.0, height, places=3)
+        ecef_to_lla(0.0, 0.0, 0.0)  # the centre of the Earth must not raise
+
+    def test_rtcm_1005_at_a_pole(self):
+        frame = encode_rtcm_1005(7, 0.0, 0.0, self.POLAR_RADIUS_M + 10.0)
+        self.assertAlmostEqual(90.0, decode_rtcm_1005(frame)["latitude"], places=6)
+        status = BaseStatus()
+        status.on_rtcm(RtcmFrame(frame, 1005, 1.0))
+        self.assertAlmostEqual(
+            90.0, status.gnss(1.0)["base_position"]["latitude"], places=6
+        )
+
+
 class BaseStatusTest(unittest.TestCase):
     def feed(self, status, data, now):
         for message in GnssStreamSplitter().feed(data, now):
@@ -110,6 +133,16 @@ class BaseStatusTest(unittest.TestCase):
         base = status.gnss(now=11.5)["base_position"]
         self.assertAlmostEqual(59.0, base["latitude"], places=7)
         self.assertEqual(1.5, base["age_s"])
+
+    def test_non_finite_nmea_numbers_are_dropped(self):
+        status = BaseStatus()
+        gga = "GNGGA,120000.00,5900.0000,N,01800.0000,E,1,12,nan,1e308,M,1e308,M,inf,"
+        self.feed(status, nmea(gga), 1.0)
+        fix = status.gnss(1.0)["fix"]
+        self.assertIsNone(fix["hdop"])
+        self.assertIsNone(fix["correction_age_s"])
+        self.assertIsNone(fix["ellipsoidal_height_m"])  # 1e308 + 1e308 overflows
+        json.dumps(status.gnss(1.0), allow_nan=False)  # what the API does
 
     def test_ubx_survey_in(self):
         status = BaseStatus()

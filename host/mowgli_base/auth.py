@@ -65,7 +65,7 @@ class BasicAuth:
             return True
         try:
             decoded = base64.b64decode(token, validate=True).decode("utf-8")
-        except (binascii.Error, UnicodeDecodeError):
+        except ValueError:  # binascii.Error, UnicodeDecodeError, non-ASCII header
             return False
         username, sep, password = decoded.partition(":")
         if not sep:

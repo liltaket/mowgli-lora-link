@@ -45,21 +45,26 @@ http:
     # username: admin
     # password_hash: <output of: mowgli-base-station hash-password>
   # For the Mowgli Connect agent container (host/connect/docker-compose.yaml).
-  # Binds the Docker host-gateway address and serves only Docker bridge peers;
-  # Mowgli Connect signs users in before it forwards a request.
+  # Binds the gateway of the agent's own Compose network and serves only the
+  # agent's fixed address there; Mowgli Connect signs users in before it
+  # forwards a request. allowed_peers takes single addresses, never ranges:
+  # any other peer listed here could use the UI and robot commands without
+  # signing in. Change these together with the Compose file's subnet.
   connect:
     enabled: false
-    # bind: 172.17.0.1
+    # bind: 172.31.254.1
     # port: 4006
-    # allowed_peers: [172.16.0.0/12]
+    # allowed_peers: [172.31.254.2]
 
-# The LoRa base service (mowgli-lora-base) health and API port.
+# The LoRa base service (mowgli-lora-base) health and API port. Must be a
+# loopback address: the robot-command token is sent there.
 lora:
   url: http://127.0.0.1:9608
   poll_seconds: 2
-  timeout_seconds: 2
+  timeout_seconds: 2  # whole request, at most 10
   # Written by mowgli-lora-base (0600, same service user) when its robot
-  # commands are enabled; sent as a bearer token with each command.
+  # commands are enabled; sent as a bearer token with each command. A token
+  # file that other users can read is refused, not sent.
   token_file: /var/lib/mowgli-lora/api-token
 
 # Allow the web UI and API to ask the robot to stop, return to dock or start

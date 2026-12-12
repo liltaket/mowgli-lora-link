@@ -50,6 +50,16 @@ function facts(id, rows) {
   list.replaceChildren(fragment);
 }
 
+// Why the LoRa service is not putting corrections on the air (health.lora_state).
+const LORA_STATES = {
+  not_polled_yet: "Waiting for the first answer from the LoRa radio service.",
+  poll_stalled: "The LoRa radio service stopped answering its local API.",
+  unreachable: "The LoRa radio service does not answer; is mowgli-lora-base running?",
+  not_implemented: "The LoRa radio service is too old to report what it transmits.",
+  nothing_sent_yet: "The LoRa radio service has not transmitted a correction yet; check the modem.",
+  not_transmitting: "The LoRa radio service has transmitted nothing recently; check the modem and its log.",
+};
+
 function renderBand(status) {
   const band = $("band");
   const health = status.health;
@@ -62,10 +72,13 @@ function renderBand(status) {
     headline = "The receiver is connected but sends no corrections";
     sub = "It may still be starting or surveying its position, or RTCM output is not configured.";
   } else if (health.ok) {
-    const clients = rtcm.outputs.tcp ? rtcm.outputs.tcp.clients : 0;
-    state = clients > 0 ? "ok" : "warn";
-    headline = clients > 0 ? "The base is sending corrections" : "Corrections are ready, but the radio service is not reading them";
-    sub = `${fmt(rtcm.bytes_per_s, "bytes/s", 0)} from the receiver, last message ${age(rtcm.last_frame_age_s)}.`;
+    state = "ok";
+    headline = "The base is sending corrections";
+    sub = `${fmt(rtcm.bytes_per_s, "bytes/s", 0)} from the receiver; last frame on air ${age(health.lora_last_sent_age_s)}.`;
+  } else if (health.gnss_ok) {
+    state = "warn";
+    headline = "Corrections are ready, but the radio is not transmitting them";
+    sub = LORA_STATES[health.lora_state] || `Radio service: ${health.lora_state}.`;
   }
   band.dataset.state = state;
   $("headline").textContent = headline;

@@ -10,18 +10,27 @@ Contract (endpoints after ``/healthz`` may not exist yet; a 404 means
   -> 202 {"id","command","state"} | 403 commands_disabled | 400 command_not_allowed
 - ``GET /v1/robot/commands/<id>`` -> {"id","command","state","result",
   "created_at","updated_at"}
+
+The service is always on loopback: the client refuses any other address,
+ignores proxy settings and never follows redirects, so the command token
+cannot leave the host. Each request has one deadline for connect, send and
+the whole response.
 """
 
 from __future__ import annotations
 
+import http.client
+import ipaddress
 import json
 import logging
+import os
 import re
+import socket
+import stat
 import threading
 import time
-import urllib.error
-import urllib.request
 from typing import Any
+from urllib.parse import urlsplit
 
 LOG = logging.getLogger(__name__)
 
@@ -46,11 +55,69 @@ STATUS_FIELDS = {
     "robot_link": ("last_rx_age_s", "rssi_dbm", "snr_db"),
 }
 MAX_RESPONSE_BYTES = 64 * 1024
+MAX_TOKEN_FILE_BYTES = 256
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None
+def loopback_endpoint(url: str) -> tuple[str, int]:
+    """Return (host, port) of ``http://<loopback IP>[:port]``; else ValueError."""
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "http"
+        or parts.username is not None
+        or parts.password is not None
+        or parts.query
+        or parts.fragment
+        or parts.path not in ("", "/")
+    ):
+        raise ValueError("the LoRa service URL must look like http://127.0.0.1:9608")
+    host = parts.hostname or ""
+    try:
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback:
+        raise ValueError(
+            "the LoRa service URL must name a loopback address (127.0.0.1 or [::1]); "
+            "the command token must not leave this host"
+        )
+    try:
+        port = parts.port or 80
+    except ValueError as exc:
+        raise ValueError("the LoRa service URL has a bad port") from exc
+    return host, port
+
+
+class _DeadlineSocket(socket.socket):
+    """A socket whose reads share one absolute deadline (no slow-trickle hang)."""
+
+    deadline = float("inf")
+
+    def recv_into(self, buffer: Any, nbytes: int = 0, flags: int = 0) -> int:
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("LoRa service response deadline passed")
+        self.settimeout(remaining)
+        return super().recv_into(buffer, nbytes, flags)
+
+
+class _Connection(http.client.HTTPConnection):
+    """Plain HTTP to a loopback address: no proxy, no redirect, one deadline."""
+
+    def __init__(self, host: str, port: int, deadline: float) -> None:
+        super().__init__(host, port, timeout=max(0.01, deadline - time.monotonic()))
+        self._deadline = deadline
+
+    def connect(self) -> None:
+        family = socket.AF_INET6 if ":" in self.host else socket.AF_INET
+        sock = _DeadlineSocket(family, socket.SOCK_STREAM)
+        sock.deadline = self._deadline
+        try:
+            sock.settimeout(max(0.01, self._deadline - time.monotonic()))
+            sock.connect((self.host, self.port))
+        except BaseException:
+            sock.close()
+            raise
+        self.sock = sock
 
 
 def _scalar(value: object) -> object:
@@ -111,43 +178,69 @@ class LoraClient:
         self, base_url: str, timeout: float = 2.0, token_file: str | None = None
     ) -> None:
         self.base_url = base_url.rstrip("/")
+        self.host, self.port = loopback_endpoint(self.base_url)
         self.timeout = timeout
         self.token_file = token_file
-        self._opener = urllib.request.build_opener(_NoRedirect)
+        self._token_problem: str | None = None
 
     def _token(self) -> str | None:
-        """Read the command token on each use; the LoRa service creates it."""
+        """Read the command token on each use; the LoRa service creates it.
+
+        Only a regular file without group or other permissions is used: a
+        token anyone else could read is treated as leaked, not sent.
+        """
         if not self.token_file:
             return None
+        problem, token = None, None
         try:
-            with open(self.token_file, encoding="ascii") as handle:
-                token = handle.read(130).strip()
-        except (OSError, UnicodeDecodeError) as exc:
-            LOG.debug("LoRa command token unreadable: %s", exc)
-            return None
-        return token or None
+            fd = os.open(self.token_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError as exc:
+            problem = f"unreadable: {exc.strerror or exc}"
+        else:
+            with os.fdopen(fd, "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    problem = "not a regular file"
+                elif info.st_mode & 0o077:
+                    problem = (
+                        f"mode {stat.S_IMODE(info.st_mode):04o} lets other users "
+                        "read it; expected 0600"
+                    )
+                else:
+                    try:
+                        text = handle.read(MAX_TOKEN_FILE_BYTES).decode("ascii")
+                    except UnicodeDecodeError:
+                        problem = "not ASCII"
+                    else:
+                        token = text.strip() or None
+                        problem = None if token else "empty"
+        if problem != self._token_problem:  # log each new problem once
+            if problem:
+                LOG.warning("LoRa command token %s %s", self.token_file, problem)
+            self._token_problem = problem
+        return token
 
     def _request(
         self, method: str, path: str, body: dict[str, Any] | None = None
     ) -> tuple[int | None, object]:
         """Return (HTTP status, decoded JSON or None); status None = unreachable."""
         data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(self.base_url + path, data=data, method=method)
-        request.add_header("Accept", "application/json")
+        headers = {"Accept": "application/json"}
         if data is not None:
-            request.add_header("Content-Type", "application/json")
+            headers["Content-Type"] = "application/json"
             token = self._token()
             if token is not None:
-                request.add_header("Authorization", f"Bearer {token}")
+                headers["Authorization"] = f"Bearer {token}"
+        connection = _Connection(self.host, self.port, time.monotonic() + self.timeout)
         try:
-            with self._opener.open(request, timeout=self.timeout) as response:
-                status, raw = response.status, response.read(MAX_RESPONSE_BYTES + 1)
-        except urllib.error.HTTPError as exc:
-            with exc:
-                status, raw = exc.code, exc.read(MAX_RESPONSE_BYTES + 1)
-        except (OSError, ValueError) as exc:
+            connection.request(method, path, body=data, headers=headers)
+            response = connection.getresponse()
+            status, raw = response.status, response.read(MAX_RESPONSE_BYTES + 1)
+        except (OSError, http.client.HTTPException, ValueError) as exc:
             LOG.debug("LoRa service %s %s unreachable: %s", method, path, exc)
             return None, None
+        finally:
+            connection.close()
         if len(raw) > MAX_RESPONSE_BYTES:
             return status, None
         try:
@@ -243,6 +336,8 @@ class LoraPoller:
 
     def __init__(self, client: LoraClient, interval: float = 2.0) -> None:
         self.client, self.interval = client, interval
+        #: A snapshot older than this means polling itself is stuck.
+        self.stale_after_s = 2 * interval + 3 * client.timeout + 1.0
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._cache: dict[str, Any] = {

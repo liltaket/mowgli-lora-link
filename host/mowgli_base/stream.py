@@ -1,9 +1,13 @@
 """Split one receiver byte stream into RTCM3, NMEA, UBX and Unicore ASCII messages.
 
 GNSS receivers interleave binary RTCM3 with text NMEA and vendor messages on
-the same port. The splitter never lets a false start delay real RTCM: text
-candidates are rejected at the first non-printable byte, and any partial
-candidate older than ``PARTIAL_TIMEOUT_S`` is abandoned one byte at a time.
+the same port. A frame is never cut short while its bytes are still
+arriving, however slow the link: an incomplete candidate at the head is
+abandoned (one byte at a time) only after ``PARTIAL_TIMEOUT_S`` without any
+new input. While input flows, a false start resolves by itself: text
+candidates end at the first non-printable byte or their length limit, and a
+binary candidate fails its CRC or checksum once its declared length has
+arrived, after which the real frames behind it are found in the buffer.
 RTCM3 framing and CRC24Q use the same rules as ``host.mowgli_lora.rtcm``.
 """
 
@@ -82,12 +86,12 @@ class GnssStreamSplitter:
         self.buffer = bytearray()
         self.stats: Counter[str] = Counter()
         self.rtcm_types: Counter[int] = Counter()
-        self._partial_since: float | None = None
+        self._last_input_at: float | None = None
 
     def reset(self) -> None:
         """Forget buffered bytes at a stream boundary (reconnect)."""
         self.buffer.clear()
-        self._partial_since = None
+        self._last_input_at = None
         self.stats["stream_resets"] += 1
 
     def _drop(self, count: int, reason: str) -> None:
@@ -101,6 +105,8 @@ class GnssStreamSplitter:
         now = time.monotonic() if received_at is None else received_at
         self.stats["input_bytes"] += len(chunk)
         self.buffer.extend(chunk)
+        if chunk or self._last_input_at is None:
+            self._last_input_at = now
         output: list[RtcmFrame | NmeaSentence | UbxMessage | UnicoreLine] = []
         while self.buffer:
             start = self._next_start()
@@ -119,15 +125,12 @@ class GnssStreamSplitter:
             else:
                 result = self._ubx(now)
             if result is None:  # incomplete candidate at the head
-                if self._partial_since is None:
-                    self._partial_since = now
-                if now - self._partial_since < PARTIAL_TIMEOUT_S:
-                    break
+                assert self._last_input_at is not None
+                if now - self._last_input_at < PARTIAL_TIMEOUT_S:
+                    break  # bytes are still arriving; wait for the rest
                 self._drop(1, "partial_timeout_bytes")
                 self.stats["partial_timeouts"] += 1
-                self._partial_since = None
                 continue
-            self._partial_since = None
             if result is not False:
                 output.append(result)
         return output

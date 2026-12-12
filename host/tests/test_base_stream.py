@@ -103,6 +103,28 @@ class SplitterTest(unittest.TestCase):
         for frame in frames:
             self.assertIn(frame, got)
 
+    def test_slow_steady_link_keeps_long_frames(self):
+        # 4800 baud is 480 bytes/s: a 406-byte frame takes about 0.85 s to
+        # arrive, longer than PARTIAL_TIMEOUT_S, while bytes never stop.
+        frame = synthetic_rtcm(1077, 406, seed=11)
+        splitter = GnssStreamSplitter()
+        out = []
+        for index, byte in enumerate(frame + GGA):
+            out += splitter.feed(bytes((byte,)), index / 480)
+        self.assertEqual([frame], [m.raw for m in out if isinstance(m, RtcmFrame)])
+        self.assertEqual(0, splitter.stats["partial_timeouts"])
+
+    def test_partial_frame_is_dropped_only_after_input_stops(self):
+        frame = synthetic_rtcm(1074, 100, seed=12)
+        splitter = GnssStreamSplitter()
+        self.assertEqual([], splitter.feed(frame[:60], 0.0))
+        self.assertEqual([], splitter.feed(b"", PARTIAL_TIMEOUT_S - 0.01))
+        self.assertEqual(60, len(splitter.buffer))
+        self.assertEqual([], splitter.feed(b"", PARTIAL_TIMEOUT_S + 0.01))
+        self.assertEqual(0, len(splitter.buffer))
+        out = splitter.feed(frame, 2.0)
+        self.assertEqual([frame], [m.raw for m in out if isinstance(m, RtcmFrame)])
+
     def test_reset_drops_partial_frame(self):
         frame = synthetic_rtcm(1074, 100, seed=5)
         splitter = GnssStreamSplitter()

@@ -62,6 +62,12 @@ class UnicoreTest(unittest.TestCase):
         self.assertNotIn("SAVECONFIG", commands)
         self.assertFalse(any(c.startswith("RTCM1033") for c in commands))
 
+    def test_survey_in_is_limited_to_the_unicore_maximum(self):
+        rc.unicore_plan(rc.position_from_args(survey_seconds=3600))
+        with self.assertRaisesRegex(ValueError, "3600"):
+            rc.unicore_plan(rc.position_from_args(survey_seconds=3601))
+        rc.ublox_plan(rc.position_from_args(survey_seconds=7200))  # u-blox: U4 seconds
+
     def test_fixed_saved_without_port(self):
         plan = rc.unicore_plan(
             rc.position_from_args(ecef=(3100773.2734, 1011608.396, 5462777.7685)),
@@ -87,12 +93,16 @@ class UbloxTest(unittest.TestCase):
         plan = rc.ublox_plan(
             rc.position_from_args(survey_seconds=300, survey_accuracy_m=2.0)
         )
+        self.assertEqual(1, len(plan.ubx_frames))  # one atomic VALSET
         layers, tmode = parse_valset(plan.ubx_frames[0])
         self.assertEqual(rc.LAYER_RAM, layers)
         self.assertEqual(b"\x01", tmode[0x20030001])
         self.assertEqual(300, int.from_bytes(tmode[0x40030010], "little"))
         self.assertEqual(20000, int.from_bytes(tmode[0x40030011], "little"))
-        _, out = parse_valset(plan.ubx_frames[1])
+        out = tmode
+        self.assertEqual(b"\x01", out[0x10780001])  # CFG-USBOUTPROT-UBX
+        self.assertEqual(b"\x01", out[0x10780004])  # CFG-USBOUTPROT-RTCM3X
+        self.assertNotIn(0x10780002, out)  # NMEA output left alone
         self.assertEqual(b"\x0a", out[0x209102C0])  # 1005 on USB every 10 epochs
         for key in (0x20910361, 0x20910366, 0x2091036B, 0x20910370):  # MSM4 on USB
             self.assertEqual(b"\x01", out[key])
@@ -114,8 +124,12 @@ class UbloxTest(unittest.TestCase):
         y_hp = int.from_bytes(tmode[0x20030007], "little", signed=True)
         self.assertEqual(-101160839, y_cm)
         self.assertEqual(-62, y_hp)
-        _, out = parse_valset(plan.ubx_frames[1])
+        out = tmode
         self.assertIn(0x209102BF, out)  # 1005 on UART2
+        # NAV-SVIN on UART2 needs UBX output there, which is off by default.
+        self.assertEqual(b"\x01", out[0x2091008A])
+        self.assertEqual(b"\x01", out[0x10760001])  # CFG-UART2OUTPROT-UBX
+        self.assertEqual(b"\x01", out[0x10760004])  # CFG-UART2OUTPROT-RTCM3X
 
     def test_rejects_bad_port(self):
         with self.assertRaises(ValueError):
@@ -151,8 +165,37 @@ class ApplyTest(unittest.TestCase):
 
         self_frames = []
         plan = rc.ublox_plan(rc.position_from_args(survey_seconds=300))
+        plan.ubx_frames.append(plan.ubx_frames[0])  # pretend a second step
         result = rc.apply(plan, FakePort(replies), clock=self.clock)
         self.assertEqual((2, 1, 1), (result.sent, result.acknowledged, result.rejected))
+        self.assertFalse(result.ok)
+
+    def test_ublox_stops_after_a_nak(self):
+        def replies(frame):
+            return ubx_frame(0x05, 0x00, frame[2:4])  # NAK
+
+        plan = rc.ublox_plan(rc.position_from_args(survey_seconds=300), save=True)
+        plan.ubx_frames.append(plan.ubx_frames[0])
+        port = FakePort(replies)
+        result = rc.apply(plan, port, clock=self.clock)
+        self.assertEqual(1, len(port.written))
+        self.assertEqual(["UBX frame 2"], result.skipped)
+        self.assertFalse(result.ok)
+
+    def test_unicore_never_saves_after_a_failure(self):
+        def replies(data):
+            command = data.decode().strip()
+            verdict = "PARSING FAILED" if command.startswith("RTCM1230") else "OK"
+            body = f"command,{command},response: {verdict}"
+            return f"${body}*{nmea_checksum(body.encode()):02X}\r\n".encode()
+
+        plan = rc.unicore_plan(rc.position_from_args(survey_seconds=300), save=True)
+        self.assertEqual("SAVECONFIG", plan.text_commands[-1])
+        port = FakePort(replies)
+        result = rc.apply(plan, port, clock=self.clock)
+        self.assertNotIn(b"SAVECONFIG\r\n", port.written)
+        self.assertEqual(["SAVECONFIG"], result.skipped)
+        self.assertEqual(1, result.rejected)
         self.assertFalse(result.ok)
 
     def test_unicore_responses(self):
