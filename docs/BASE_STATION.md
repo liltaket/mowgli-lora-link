@@ -85,32 +85,61 @@ level); for repeatable absolute coordinates, enter a known position instead
 
 ## Install
 
-As on the other hosts (see [host/README.md](../host/README.md)), from a
-release checkout:
+The target is a **Raspberry Pi 4** with Raspberry Pi OS Lite 64-bit
+(Bookworm, Python 3.11, or Trixie, Python 3.13). From a checkout of this
+repository, as your normal user:
 
 ```bash
-sudo useradd --system --home /nonexistent --shell /usr/sbin/nologin mowgli || true
-sudo apt-get update
-sudo apt-get install --yes python3-venv
-sudo install -d -o root -g mowgli -m 0750 /etc/mowgli-lora
-sudo install -d -o "$USER" -g "$USER" -m 0755 /opt/mowgli-lora-link
-python3 -m venv /opt/mowgli-lora-link/.venv
-/opt/mowgli-lora-link/.venv/bin/pip install .
-sudo chown -R root:root /opt/mowgli-lora-link
-sudo install -m 0640 -g mowgli host/config/base-station.example.yaml /etc/mowgli-lora/base-station.yaml
-sudo install -m 0640 -g mowgli host/config/base.example.yaml /etc/mowgli-lora/base.yaml
-sudo install -m 0644 host/systemd/mowgli-base-station.service host/systemd/mowgli-lora-base.service \
-  /etc/systemd/system/
+sudo apt-get install --yes git
+git clone https://github.com/liltaket/mowgli-lora-link.git && cd mowgli-lora-link
+sudo python3 host/pi/install_base_station.py --no-start --journald-volatile --hardware-watchdog
+/opt/mowgli-lora-link/.venv/bin/mowgli-base-station detect
 ```
 
-Edit `/etc/mowgli-lora/base-station.yaml` (at least `gnss.source.device` and
-`gnss.receiver`) and `/etc/mowgli-lora/base.yaml` (the modem device), then:
+`detect` lists the serial ports with their stable `/dev/serial/by-id/` names,
+listens on each likely receiver port for RTCM3, NMEA and UBX, and prints the
+configuration lines to use. It never writes to a port and never opens the
+modem (opening an ESP32 port can reset it). A port held by the running
+service shows as busy. Then install again with the devices, which creates
+the configuration and starts both services:
 
 ```bash
-/opt/mowgli-lora-link/.venv/bin/mowgli-base-station check-config --config /etc/mowgli-lora/base-station.yaml
-sudo systemctl daemon-reload
-sudo systemctl enable --now mowgli-base-station mowgli-lora-base
+sudo python3 host/pi/install_base_station.py \
+  --receiver um98x --gnss-device /dev/serial/by-id/usb-...-if00 \
+  --modem-device /dev/serial/by-id/usb-Espressif_...-if00
 ```
+
+What the installer does:
+
+- installs `python3-venv` and creates the `mowgli` system user;
+- builds the package as your user (not root) into
+  `/opt/mowgli-lora-link/releases/<time>`, makes it root-owned, and switches
+  `/opt/mowgli-lora-link/.venv` to it with an atomic symlink swap. A running
+  service keeps working during the build, and the previous release stays for
+  rollback. The `secure` extras (OSCORE robot commands) are included unless
+  `--no-secure` is given; every dependency has a prebuilt arm64 wheel for
+  Python 3.11 and 3.13, so nothing is compiled on the Pi;
+- writes `/etc/mowgli-lora/base-station.yaml` and `base.yaml` from the
+  examples only if they do not exist. An existing configuration is never
+  changed: edit it yourself;
+- installs the two systemd units and, with the flags, a RAM-only journal
+  (`--journald-volatile`) and the hardware watchdog (`--hardware-watchdog`);
+- with `--pi-uart`, frees the GPIO UART for a receiver on pins 8/10:
+  `enable_uart=1` and `dtoverlay=disable-bt` in `config.txt`, the serial login
+  console removed from `cmdline.txt` (both backed up as `*.mowgli-bak`), and
+  `hciuart` disabled. Reboot afterwards;
+- validates both configuration files and starts the services only when no
+  placeholder device is left.
+
+`--dry-run` prints the actions without changing anything. `--uninstall`
+removes the program, units and drop-ins and keeps `/etc/mowgli-lora`
+(configuration and pairing secrets). The manual steps are in
+[host/README.md](../host/README.md).
+
+The installer has been run in Debian Bookworm and Trixie containers (amd64):
+build, configuration, unit verification, both services starting as `mowgli`
+without hardware, reinstall and uninstall. It has not been run on a
+Raspberry Pi.
 
 Open the page from another computer through SSH:
 
@@ -365,13 +394,13 @@ Suggestions for the Mowgli Connect project (not changed here):
   Docker needs a writable `/var/lib/docker`: with Mowgli Connect, either leave
   the overlay off and use a USB SSD, or put Docker's data on a separate
   writable partition.
-- **Logs.** Set `Storage=volatile` and `RuntimeMaxUse=16M` in
-  `/etc/systemd/journald.conf` to keep the journal in RAM.
+- **Logs.** The installer's `--journald-volatile` keeps the journal in RAM
+  (`Storage=volatile`, `RuntimeMaxUse=16M`).
 - **Swap.** Use zram (`sudo apt install zram-tools`) instead of a swap file;
   on a 512 MB board it covers image pulls during Mowgli Connect updates.
-- **Watchdogs.** The unit's `WatchdogSec=30` restarts a hung service. Enable
-  the hardware watchdog for a hung kernel with `RuntimeWatchdogSec=15` in
-  `/etc/systemd/system.conf`.
+- **Watchdogs.** The unit's `WatchdogSec=30` restarts a hung service. The
+  installer's `--hardware-watchdog` sets `RuntimeWatchdogSec=15` so the Pi's
+  hardware watchdog reboots a hung kernel.
 - **Restarts.** Both services restart on failure and reconnect to the receiver,
   the modem and each other on their own, in any start order.
 - **Time.** The service uses monotonic clocks for ages; set NTP anyway so logs

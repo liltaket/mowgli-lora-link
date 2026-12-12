@@ -16,6 +16,7 @@ from typing import Any
 from host.mowgli_base import __version__, receiver_config
 from host.mowgli_base.auth import BasicAuth, hash_password
 from host.mowgli_base.config import BaseStationConfig, load
+from host.mowgli_base.detect import DEFAULT_LISTEN_S, run_detect
 from host.mowgli_base.gnss_source import GnssSource
 from host.mowgli_base.http_api import (
     AppContext,
@@ -328,6 +329,18 @@ def build_parser() -> argparse.ArgumentParser:
     hasher = commands.add_parser("hash-password", help="hash a password for the config")
     hasher.add_argument("--stdin", action="store_true", help="read one line from stdin")
 
+    detect = commands.add_parser(
+        "detect", help="find the receiver and modem serial ports (never writes)"
+    )
+    detect.add_argument(
+        "--listen",
+        type=float,
+        default=DEFAULT_LISTEN_S,
+        metavar="SECONDS",
+        help="seconds to listen per port and baud rate; 0 only lists ports",
+    )
+    detect.add_argument("--json", action="store_true", help="machine-readable output")
+
     receiver = commands.add_parser(
         "receiver", help="generate or apply base-mode configuration"
     )
@@ -370,6 +383,11 @@ def main(argv: list[str] | None = None) -> int:
             return _check_config(args)
         elif args.action == "hash-password":
             return _hash_password(args)
+        elif args.action == "detect":
+            if args.listen < 0:
+                raise ValueError("--listen must be zero or positive")
+            print(run_detect(args.listen, args.json))
+            return 0
         elif args.receiver_action == "generate":
             return _receiver_generate(args)
         else:
