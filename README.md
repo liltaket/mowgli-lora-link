@@ -148,8 +148,11 @@ python3 -m tools.lora_usb.rf_budget
 - [Roadmap and integration boundary](docs/ROADMAP.md)
 - [RTK base station: hardware, install, receiver setup, web UI](docs/BASE_STATION.md)
 - [Base-station computer sizing (research)](docs/research/BASE_STATION_COMPUTE.md)
+- [What makes the link work well, legally: the foundation (research)](docs/research/FOUNDATION.md)
+- [Legal foundation for running the link in Sweden (research)](docs/research/LEGAL_FOUNDATION.md)
+- [More range than band P's 5 mW (research)](docs/research/RANGE_OPTIONS.md)
 - [Monte Carlo simulation of the correction link (research)](docs/research/RF_SIMULATION.md)
-- [Antenna and range](docs/ANTENNA_AND_RANGE.md)
+- [RTK with sparse corrections: RTKLIB simulation (research)](docs/research/RTK_CORRECTION_SIM.md)
 
 ## Repository status and license
 
