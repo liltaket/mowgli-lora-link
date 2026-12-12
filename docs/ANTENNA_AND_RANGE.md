@@ -169,7 +169,84 @@ SMA-to-IPEX cable has about 1.7 dB more gain net of the cable. In band P
 that helps only on receive, because the e.r.p. cap holds the transmit side;
 in band O it helps at both ends. Mounted outside the enclosure, it is also
 less detuned by its surroundings. See
-[SITE_STUDY.md](research/SITE_STUDY.md).
+[SITE_STUDY.md](research/SITE_STUDY.md), and [What to buy](#what-to-buy)
+for rods that fit.
+
+### What to buy
+
+For each modem, buy one 868 MHz rod with an SMA male plug and one
+U.FL-to-SMA-female pigtail, so the rod can stand upright outside the
+enclosure. Buy one set per end and a spare. If only one end gets a rod, put
+it on the robot: in band P the e.r.p. cap holds the base's transmit side, so
+the corrections gain most from the robot's receive antenna. In band O a rod
+helps at both ends.
+
+What to look for:
+
+- **Tuned for 868 MHz.** A range of 863–870 or 860–930 MHz is fine; a
+  915 MHz or 433 MHz rod is not. Seeed's 915 MHz rod looks the same as its
+  868 MHz one.
+- **About 2–3 dBi, vertical, omnidirectional.** A 195 mm rod is about a
+  half wave at 868 MHz, and a half-wave antenna has little more than its
+  2.15 dBi. Claims of 5–10 dBi for a rod that size are not credible. In
+  band P extra gain cannot raise the e.r.p. anyway.
+- **Ground-plane independent** (a half-wave or sleeve design). Neither the
+  board nor a plastic enclosure is a ground plane, so a quarter-wave whip
+  loses its match (next section).
+- **SMA male, not RP-SMA male.** They look alike. The SMA male plug has a
+  centre pin; the RP-SMA male plug has a socket. An RP-SMA antenna on an SMA
+  female jack makes no centre contact, and the modem then transmits into
+  what is in effect an open port.
+- **No stubby antennas** of about 70 mm. They are electrically short, like
+  the kit's FPC.
+- **The pigtail:** a U.FL plug (also sold as IPEX, I-PEX MHF1 or IPX) to an
+  SMA female jack, 100–120 mm of 1.13 mm coax, ideally a bulkhead jack with
+  a nut for a hole in the enclosure wall. MHF4 is a smaller connector and
+  does not fit. The U.FL socket on the module survives only a few tens of
+  matings; fit the pigtail once and change antennas at the SMA end.
+
+Checked 12 December 2026. Prices include VAT, exclude shipping, and change.
+No shop is endorsed.
+
+| Antenna | Range | Gain | Length | Where |
+| --- | --- | ---: | ---: | --- |
+| Seeed 318020269, SMA male | 868 MHz | 2.8 dBi | 195 mm | [Seeed](https://www.seeedstudio.com/External-Antenna-868MHz-L195mm-black-folding-antena-With-Male-SMA-J-p-5045.html) USD 2.49; [Kiwi Electronics](https://www.kiwi-electronics.com/en/2-8dbi-lora-antenna-sma-male-868mhz-195mm-20047) (NL) €3.11, out of stock until 18 December 2026 |
+| Seeed 113070002, SMA male, foldable | 868–915 MHz | 2 dBi | 195 mm | [Seeed](https://www.seeedstudio.com/External-Antenna-868-915MHZ-2dBi-SMA-L195mm-Foldable-p-5863.html) USD 2.49; also listed at [Mouser](https://eu.mouser.com/en/ProductDetail/Seeed-Studio/113070002?qs=LnCj936TGbVPf7yIu2VVfA%3D%3D) |
+| Delock 89769, SMA plug, tilt joint | 860–870 MHz | 3 dBi | about 135 mm | [BerryBase](https://www.berrybase.de/en/lora-868-mhz-antenne-sma-stecker-3-dbi-omnidirektional-mit-kippgelenk-schwarz) (DE) €19.90, in stock |
+
+- The Seeed 2 dBi rod matches the rod Seeed lists as an accessory for this
+  kit, which the site study modelled. Its listing calls it ground-plane
+  independent.
+- The Seeed 2.8 dBi rod is the 868 MHz-only version, sold for Seeed's E5
+  modules. Its listing does not say whether it needs a ground plane.
+- The Delock datasheet gives VSWR 1.5 and 45.9 % efficiency. Together with
+  3 dBi of gain that implies about 6.4 dBi of directivity, more than a rod
+  this size has, so take 3 dBi as an upper bound. Declaring it errs on the
+  safe side.
+
+| Pigtail | Length | Where |
+| --- | ---: | --- |
+| Seeed 321990397, U.FL to SMA-K (female), 1.13 mm | 120 mm | [Seeed](https://www.seeedstudio.com/UF-L-SMA-K-1-13-120mm-p-5046.html) USD 1.90; [BerryBase](https://www.berrybase.de/en/seeed-studio-sma-zu-i-pex-antennen-kabel-gold-flash-sma-120mm-lora-antennenkabel) (DE) €2.50, in stock |
+| Delock 88965, U.FL-compatible plug to SMA female bulkhead, splash-proof, 1.13 mm | 100 mm | [BerryBase](https://www.berrybase.de/en/antenna-cable-sma-socket-for-installation-mhf-u.fl-lp-068-compatible-plug-100-mm-1.13-thread-length-10-mm-splash-proof) (DE) €8.50, in stock |
+| Electrokit 41013985, U.FL to SMA female, 1.13 mm | 100 mm | [Electrokit](https://www.electrokit.com/en/adapterkabel-sma-u.fl-150mm) (SE) 69 SEK, in stock |
+
+Seeed alone sells both rods and the 120 mm pigtail. BerryBase has the
+Delock rod and both of its pigtails in stock.
+
+Declare the antenna you fit; the build flags are in
+[HARDWARE.md](HARDWARE.md#erp-guard-and-build-flags). With 0.3 dB for the
+pigtail and the firmware's 3 dB band P margin (at most 396 cdBm):
+
+| Antenna | Band P flags | Band P e.r.p. | Band O e.r.p. at +22 dBm |
+| --- | --- | ---: | ---: |
+| Seeed 2.8 dBi | `TX_POWER_DBM=3`, `ANTENNA_GAIN_CDBI=280`, `CABLE_LOSS_CDB=30` | 3.35 dBm (2.2 mW) | 22.35 dBm (172 mW) |
+| Seeed 2 dBi | `TX_POWER_DBM=4`, `ANTENNA_GAIN_CDBI=200`, `CABLE_LOSS_CDB=30` | 3.55 dBm (2.3 mW) | 21.55 dBm (143 mW) |
+| Delock 3 dBi | `TX_POWER_DBM=3`, `ANTENNA_GAIN_CDBI=300`, `CABLE_LOSS_CDB=30` | 3.55 dBm (2.3 mW) | 22.55 dBm (180 mW) |
+
+Each flag takes the `MOWGLI_LORA_` prefix. A declared cable loss below the
+real one errs on the safe side, as does a declared gain above the real one;
+the reverse does not. Nothing in these tables has been measured on this
+hardware.
 
 ### Quarter-wave whips and ground planes
 

@@ -331,7 +331,8 @@ and SF6/BW125 every 3 s to 35–92 %, depending on the base height.
 3. Build with the kit antenna's gain declared (+6 dBm, 4 cdBi).
 4. Home: put the base by an upstairs window facing the lawn that matters
    most. For a lawn behind the house, mount the base antenna above the roof
-   (a 2 dBi rod on a short mast was the one setup that passed everywhere).
+   (a 2 dBi rod on a short mast was the one setup that passed everywhere;
+   see [what to buy](../ANTENNA_AND_RANGE.md#what-to-buy)).
 5. Open field: the base antenna at 1 m or higher; 2 m if the robot's antenna
    cannot be kept upright.
 6. If band P still falls short after these, switch both ends to band O,

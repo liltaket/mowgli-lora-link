@@ -25,6 +25,8 @@ limited link.
 ## Antenna and power rules
 
 - Attach a suitable 868 MHz antenna to each SX1262 before any transmission.
+  [ANTENNA_AND_RANGE.md](ANTENNA_AND_RANGE.md#what-to-buy) lists rods and
+  pigtails that fit.
 - Do not transmit into an unconnected RF port.
 - Keep the two boards on a table and away from mower power/motor wiring during
   this prototype phase.
