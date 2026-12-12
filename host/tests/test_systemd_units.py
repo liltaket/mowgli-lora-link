@@ -29,7 +29,11 @@ class SystemdUnitTest(unittest.TestCase):
                 self.assertNotIn("PrivateDevices", service)
 
     def test_usb_services_retain_dialout_access(self):
-        for name in ("mowgli-lora-base.service", "mowgli-lora-robot.service"):
+        for name in (
+            "mowgli-lora-base.service",
+            "mowgli-lora-robot.service",
+            "mowgli-base-station.service",
+        ):
             with self.subTest(unit=name):
                 service = self._load(name)["Service"]
                 self.assertIn("dialout", service["SupplementaryGroups"].split())

@@ -30,6 +30,10 @@ mowgli-lora-rtcm-record = "host.mowgli_lora.rtcm_tool:main_record"
 mowgli-lora-rtcm-replay = "host.mowgli_lora.rtcm_tool:main_replay"
 mowgli-lora-mowgli-rtcm = "host.mowgli_lora.mowgli_ros:main"
 mowgli-lora-pair = "host.mowgli_lora.pair:main"
+mowgli-base-station = "host.mowgli_base.app:entry_point"
 
 [tool.setuptools]
-packages = ["host", "host.mowgli_lora", "tools", "tools.lora_usb"]
+packages = ["host", "host.mowgli_base", "host.mowgli_lora", "tools", "tools.lora_usb"]
+
+[tool.setuptools.package-data]
+"host.mowgli_base" = ["static/*"]

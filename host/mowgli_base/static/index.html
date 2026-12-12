@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Mowgli base station</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header class="band" id="band" data-state="unknown" aria-live="polite">
+  <p class="band-place">Mowgli base station</p>
+  <h1 id="headline">Connecting to the base station…</h1>
+  <p id="subline" class="band-sub">Waiting for the first status update.</p>
+</header>
+
+<main class="grid">
+  <section class="block" id="robot" aria-labelledby="robot-title">
+    <h2 id="robot-title">Robot</h2>
+    <p class="hint" id="robot-age">No telemetry yet.</p>
+    <dl class="facts" id="robot-facts"></dl>
+
+    <h3>Commands</h3>
+    <p class="warning">
+      <strong>Stop is not an emergency stop.</strong>
+      It asks the mower to halt in place. In an emergency, use the stop
+      button on the mower itself. Commands travel over the LoRa radio and
+      only arrive while the radio link to the robot is working.
+    </p>
+    <p class="hint" id="commands-state">Checking whether commands are available…</p>
+    <div class="actions">
+      <button type="button" class="cmd cmd-stop" data-command="stop">Stop in place</button>
+      <button type="button" class="cmd" data-command="home">Return to dock</button>
+      <button type="button" class="cmd" data-command="start">Start mowing</button>
+    </div>
+    <p class="hint" id="confirm-hint" hidden></p>
+    <ol class="history" id="history" aria-live="polite"></ol>
+  </section>
+
+  <section class="block" id="lora" aria-labelledby="lora-title">
+    <h2 id="lora-title">Radio link</h2>
+    <p class="hint" id="lora-state"></p>
+    <dl class="facts" id="lora-facts"></dl>
+  </section>
+
+  <section class="block" id="gnss" aria-labelledby="gnss-title">
+    <h2 id="gnss-title">Base receiver</h2>
+    <p class="hint" id="gnss-source"></p>
+    <dl class="facts" id="gnss-facts"></dl>
+  </section>
+
+  <section class="block" id="rtcm" aria-labelledby="rtcm-title">
+    <h2 id="rtcm-title">Corrections</h2>
+    <dl class="facts" id="rtcm-facts"></dl>
+    <div class="table-wrap">
+      <table id="rtcm-table">
+        <caption>Messages received since the service started</caption>
+        <thead><tr><th scope="col">Message</th><th scope="col">Every</th><th scope="col">Last</th><th scope="col">Count</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<footer class="foot">
+  <p id="foot">mowgli-base-station</p>
+</footer>
+</body>
+</html>

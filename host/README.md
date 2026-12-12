@@ -8,6 +8,10 @@ publishes that TCP stream to MowgliNext's verified Universal GNSS ingress.
 Optional [authenticated high-level commands and telemetry](#authenticated-high-level-commands-and-telemetry)
 are off by default. Nothing here is a safety stop.
 
+On the base, `mowgli-base-station` (`host/mowgli_base`) owns the GNSS
+receiver and feeds `mowgli-lora-base` on `127.0.0.1:2101`; it also serves a
+status page. See [docs/BASE_STATION.md](../docs/BASE_STATION.md).
+
 Install on each Pi into an isolated environment:
 
 ```bash

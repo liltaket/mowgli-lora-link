@@ -1,0 +1,41 @@
+# Mowgli Connect agent for the base station: remote access to the
+# mowgli-base-station web UI through the Mowgli Connect relay.
+#
+# Requires in /etc/mowgli-lora/base-station.yaml:
+#   http.connect.enabled: true   (binds 172.17.0.1:4006, Docker bridge peers only)
+#
+# Start:   cp env.example .env && edit .env && docker compose up -d
+# Pairing: docker logs mowgli-base-connect   (shows the pairing code)
+# Update:  docker compose pull && docker compose up -d
+# Remove:  docker compose down -v   (deletes the agent's identity and pairing)
+name: mowgli-base-connect
+services:
+  mowgli-connect:
+    image: ${MC_IMAGE:-ghcr.io/liltaket/mowgli-connect-agent:latest} # amd64 + arm64
+    container_name: mowgli-base-connect
+    restart: unless-stopped
+    # Own network namespace on the default Compose network (its embedded DNS
+    # is required by the agent's egress lock). The base-station UI on the host
+    # is reached through the Docker host gateway.
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment:
+      MC_RELAY_URL: ${MC_RELAY_URL:?set MC_RELAY_URL in .env}
+      MC_ROBOT_NAME: ${MC_ROBOT_NAME:-base-station}
+      # generic: owner may use the whole UI, viewers only read (GET/HEAD).
+      MC_PROFILE: generic
+      MC_UPSTREAM: http://host.docker.internal:4006
+      # The base-station UI needs no WebSockets or remote joystick.
+      MC_ALLOW_TELEOP: "false"
+      MC_MAX_BODY_MB: "1"
+    volumes:
+      - data:/data # agent identity and pairing; keep it private
+    read_only: true
+    cap_drop: [ALL]
+    # NET_ADMIN: the entrypoint installs the egress lock in this container's
+    # namespace and then drops it. SETUID/SETGID/KILL: cloudflared runs as a
+    # separate, capability-free user.
+    cap_add: [NET_ADMIN, SETUID, SETGID, KILL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+volumes:
+  data:

@@ -1,0 +1,284 @@
+"""Client for the LoRa base service's local HTTP API (default 127.0.0.1:9608).
+
+Contract (endpoints after ``/healthz`` may not exist yet; a 404 means
+"not available", never an error):
+
+- ``GET /healthz`` -> JSON health (exists today)
+- ``GET /v1/status`` -> {modem{...}, rtcm{...}, robot_link{...}}
+- ``GET /v1/robot/telemetry`` -> {"available", "age_s", "telemetry"}
+- ``POST /v1/robot/commands`` {"command": "stop"|"home"|"start"}
+  -> 202 {"id","command","state"} | 403 commands_disabled | 400 command_not_allowed
+- ``GET /v1/robot/commands/<id>`` -> {"id","command","state","result",
+  "created_at","updated_at"}
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+
+LOG = logging.getLogger(__name__)
+
+COMMANDS = ("stop", "home", "start")
+COMMAND_STATES = ("pending", "sent", "acked", "rejected", "expired", "failed")
+COMMAND_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+TELEMETRY_FIELDS = (
+    "battery_mv",
+    "battery_percent",
+    "latitude",
+    "longitude",
+    "speed_m_s",
+    "fix_type",
+    "satellites",
+    "rtcm_age_ms",
+    "state",
+    "emergency",
+)
+STATUS_FIELDS = {
+    "modem": ("connected", "radio_ready", "profile_id", "profile_name"),
+    "rtcm": ("source_connected", "frames_sent", "bytes_per_s", "last_frame_age_s"),
+    "robot_link": ("last_rx_age_s", "rssi_dbm", "snr_db"),
+}
+MAX_RESPONSE_BYTES = 64 * 1024
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def _scalar(value: object) -> object:
+    return (
+        value if isinstance(value, (str, int, float, bool)) or value is None else None
+    )
+
+
+def _pick(source: object, names: tuple[str, ...]) -> dict[str, object]:
+    data = source if isinstance(source, dict) else {}
+    return {name: _scalar(data.get(name)) for name in names}
+
+
+def normalize_status(body: object) -> dict[str, Any]:
+    data = body if isinstance(body, dict) else {}
+    return {
+        section: _pick(data.get(section), names)
+        for section, names in STATUS_FIELDS.items()
+    }
+
+
+def normalize_telemetry(body: object) -> dict[str, Any]:
+    data = body if isinstance(body, dict) else {}
+    telemetry = data.get("telemetry")
+    age = data.get("age_s")
+    return {
+        "available": data.get("available") is True,
+        "age_s": age
+        if isinstance(age, (int, float)) and not isinstance(age, bool)
+        else None,
+        "telemetry": _pick(telemetry, TELEMETRY_FIELDS)
+        if isinstance(telemetry, dict)
+        else None,
+    }
+
+
+def normalize_command(body: object) -> dict[str, Any] | None:
+    if not isinstance(body, dict):
+        return None
+    command_id, command, state = body.get("id"), body.get("command"), body.get("state")
+    if not isinstance(command_id, str) or not COMMAND_ID.match(command_id):
+        return None
+    if command not in COMMANDS or state not in COMMAND_STATES:
+        return None
+    result = body.get("result")
+    return {
+        "id": command_id,
+        "command": command,
+        "state": state,
+        "result": result if isinstance(result, str) else None,
+        "created_at": _scalar(body.get("created_at")),
+        "updated_at": _scalar(body.get("updated_at")),
+    }
+
+
+class LoraClient:
+    def __init__(self, base_url: str, timeout: float = 2.0) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self._opener = urllib.request.build_opener(_NoRedirect)
+
+    def _request(
+        self, method: str, path: str, body: dict[str, Any] | None = None
+    ) -> tuple[int | None, object]:
+        """Return (HTTP status, decoded JSON or None); status None = unreachable."""
+        data = json.dumps(body).encode() if body is not None else None
+        request = urllib.request.Request(self.base_url + path, data=data, method=method)
+        request.add_header("Accept", "application/json")
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
+        try:
+            with self._opener.open(request, timeout=self.timeout) as response:
+                status, raw = response.status, response.read(MAX_RESPONSE_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                status, raw = exc.code, exc.read(MAX_RESPONSE_BYTES + 1)
+        except (OSError, ValueError) as exc:
+            LOG.debug("LoRa service %s %s unreachable: %s", method, path, exc)
+            return None, None
+        if len(raw) > MAX_RESPONSE_BYTES:
+            return status, None
+        try:
+            return status, json.loads(raw) if raw else None
+        except (ValueError, UnicodeDecodeError):
+            return status, None
+
+    def healthz(self) -> dict[str, Any]:
+        status, body = self._request("GET", "/healthz")
+        if status is None:
+            return {"reachable": False, "healthy": None, "detail": None}
+        return {
+            "reachable": True,
+            "healthy": status == 200,
+            "detail": body if isinstance(body, dict) else None,
+        }
+
+    def status(self) -> dict[str, Any]:
+        status, body = self._request("GET", "/v1/status")
+        if status is None:
+            return {"available": False, "reason": "unreachable"}
+        if status == 404:
+            return {"available": False, "reason": "not_implemented"}
+        if status != 200 or not isinstance(body, dict):
+            return {"available": False, "reason": f"http_{status}"}
+        return {"available": True, **normalize_status(body)}
+
+    def telemetry(self) -> dict[str, Any]:
+        status, body = self._request("GET", "/v1/robot/telemetry")
+        if status is None:
+            return {
+                "available": False,
+                "age_s": None,
+                "telemetry": None,
+                "reason": "unreachable",
+            }
+        if status == 404:
+            return {
+                "available": False,
+                "age_s": None,
+                "telemetry": None,
+                "reason": "not_implemented",
+            }
+        if status != 200:
+            return {
+                "available": False,
+                "age_s": None,
+                "telemetry": None,
+                "reason": f"http_{status}",
+            }
+        return {**normalize_telemetry(body), "reason": None}
+
+    def send_command(self, command: str) -> tuple[int, dict[str, Any]]:
+        if command not in COMMANDS:
+            return 400, {"error": "command_not_allowed"}
+        status, body = self._request("POST", "/v1/robot/commands", {"command": command})
+        if status is None:
+            return 503, {"error": "lora_service_unreachable"}
+        if status == 404:
+            return 501, {"error": "commands_not_available"}
+        if status == 202:
+            normalized = normalize_command(body)
+            if normalized is None:
+                return 502, {"error": "bad_lora_response"}
+            return 202, normalized
+        if status in (400, 403) and isinstance(body, dict):
+            error = body.get("error")
+            if error in ("commands_disabled", "command_not_allowed"):
+                return status, {"error": error}
+        return 502, {"error": f"lora_http_{status}"}
+
+    def command_state(self, command_id: str) -> tuple[int, dict[str, Any]]:
+        if not COMMAND_ID.match(command_id):
+            return 400, {"error": "bad_command_id"}
+        status, body = self._request("GET", f"/v1/robot/commands/{command_id}")
+        if status is None:
+            return 503, {"error": "lora_service_unreachable"}
+        if status == 404:
+            return 404, {"error": "unknown_command"}
+        if status != 200:
+            return 502, {"error": f"lora_http_{status}"}
+        normalized = normalize_command(body)
+        if normalized is None:
+            return 502, {"error": "bad_lora_response"}
+        return 200, normalized
+
+
+class LoraPoller:
+    """Poll status, telemetry and health in the background; serve cached copies."""
+
+    def __init__(self, client: LoraClient, interval: float = 2.0) -> None:
+        self.client, self.interval = client, interval
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._cache: dict[str, Any] = {
+            "health": {"reachable": False, "healthy": None, "detail": None},
+            "status": {"available": False, "reason": "not_polled_yet"},
+            "telemetry": {
+                "available": False,
+                "age_s": None,
+                "telemetry": None,
+                "reason": "not_polled_yet",
+            },
+        }
+        self._polled_at: float | None = None
+        self._thread = threading.Thread(
+            target=self._run, name="lora-poller", daemon=True
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def poll_once(self) -> None:
+        health = self.client.healthz()
+        if health["reachable"]:
+            status, telemetry = self.client.status(), self.client.telemetry()
+        else:
+            status = {"available": False, "reason": "unreachable"}
+            telemetry = {
+                "available": False,
+                "age_s": None,
+                "telemetry": None,
+                "reason": "unreachable",
+            }
+        with self._lock:
+            self._cache = {"health": health, "status": status, "telemetry": telemetry}
+            self._polled_at = time.monotonic()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.poll_once()
+            except Exception:  # never let a poll failure kill the thread
+                LOG.exception("LoRa poll failed")
+            self._stop.wait(self.interval)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            age = (
+                None if self._polled_at is None else time.monotonic() - self._polled_at
+            )
+            return {
+                **self._cache,
+                "polled_age_s": None if age is None else round(age, 2),
+            }
+
+    @property
+    def alive(self) -> bool:
+        return self._thread.is_alive()

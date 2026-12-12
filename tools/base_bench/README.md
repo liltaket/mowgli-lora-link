@@ -14,6 +14,7 @@ numbers, scenario sizes and CRC24Q, not real observations.
 | `emulated_modem.py` | Stand-in serial port for the real `ModemTransport`: answers HELLO, diagnostics and RADIO_SEND (after LoRa time on air). |
 | `lora_base_load.py` | CPU and peak RSS of the unmodified `mowgli-lora-base` loop (`_run_base`) with TCP ingress, the emulated modem and periodic `/healthz` + `/metrics` scrapes. |
 | `app_proto.py` | Phase 1 stand-in for the base-station app (parser + `TcpRtcmOutput` fan-out + stdlib HTTP). |
+| `fake_lora_api.py` | Fake LoRa service API on port 9608 for tests and smoke runs. |
 | `load_driver.py` | RTCM readers and HTTP pollers against a running app; samples its pid or container. |
 | `procstat.py` | `/proc` and cgroup v2 sampler (CPU seconds, RSS, cgroup memory). |
 | `mc_agent/` | The real Mowgli Connect agent image in front of an app, with a fake relay and a scripted browser on an internal Docker network. No pairing with the real relay, no Cloudflare. |
@@ -49,8 +50,13 @@ docker compose -f compose.bench.yaml run --rm client --pollers 5 --interval 0.5 
 docker compose -f compose.bench.yaml down -v
 ```
 
-To put the real base-station app behind the agent instead of the stand-in, set
-`UPSTREAM_CMD` before `docker compose up` (see `docs/research/BASE_STATION_COMPUTE.md`).
+`UPSTREAM_CMD` replaces the upstream service's command. The `python:3.11-slim`
+image has no PyYAML or pyserial, so running `mowgli-base-station` there needs a
+`pip install` first.
+
+`fake_lora_api.py` serves the LoRa service's port 9608 contract (`/healthz`,
+`/v1/status`, `/v1/robot/telemetry`, `/v1/robot/commands`) for tests and local
+smoke runs; `--legacy` serves only what the current service has.
 
 `mc_agent/ed25519_ref.py` is a slow, non-constant-time signer used only to
 mint test grants for the fake relay. Never use it for real keys.

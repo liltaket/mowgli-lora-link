@@ -16,7 +16,7 @@ Every value carries one of three labels:
 ## Answer
 
 - **Minimum viable: Raspberry Pi Zero 2 W** (512 MB). The estimated CPU load
-  is about a quarter of one core, but memory is tight: about 235–360 MB **[E]**
+  is about a quarter of one core, but memory is tight: about 240–365 MB **[E]**
   of the 417 MB the OS can use, with Docker for Mowgli Connect. With today's
   full 14-type RTCM mix, 1 % of frames went stale under an emulated Zero 2 W
   CPU budget **[M]**; the planned MSM4 mix showed none. It has 2.4 GHz
@@ -193,18 +193,19 @@ real A53: cache sizes, memory latency and USB interrupts differ.
 
 ### Estimates per board
 
-CPU: sum of `mowgli-lora-base` (msm4-4c), the app stand-in at 1 browser,
+CPU: sum of `mowgli-lora-base` (msm4-4c), the real base-station app at 1 browser
+(see [Phase 2 re-measurement](#phase-2-re-measurement)),
 the agent at 1 browser, Docker idle, plus 0.1 % assumed for a connected
-cloudflared, ≈ 1.4 % of one i7 core **[E]**. With today's live mix at BW500
-the sum is ≈ 2.4 %.
+cloudflared, ≈ 1.5 % of one i7 core **[E]**. With today's live mix at BW500
+the sum is ≈ 2.5 %.
 
 | Board | Factor | CPU, % of one core (msm4-4c) | Same, live mix | Label |
 | --- | ---: | ---: | ---: | --- |
 | Pi 5 | 2.2 | ≈ 3 % | ≈ 5 % | [E] |
-| Pi 4 | 5.8 | ≈ 8 % | ≈ 14 % | [E] |
-| Pi 3B+/3A+ | 12 | ≈ 17 % | ≈ 29 % | [E] |
-| RK3566 / H618 boards | 11 | ≈ 15 % | ≈ 26 % | [E] |
-| Pi Zero 2 W | 17 | ≈ 24 % | ≈ 41 % | [E] |
+| Pi 4 | 5.8 | ≈ 9 % | ≈ 14 % | [E] |
+| Pi 3B+/3A+ | 12 | ≈ 18 % | ≈ 29 % | [E] |
+| RK3566 / H618 boards | 11 | ≈ 17 % | ≈ 27 % | [E] |
+| Pi Zero 2 W | 17 | ≈ 26 % | ≈ 42 % | [E] |
 
 Every candidate has at least three idle cores beyond that.
 
@@ -214,13 +215,13 @@ Memory, resident set of the full stack (MB):
 | --- | --- | ---: | ---: |
 | Raspberry Pi OS Lite after boot | Geerling, Pi Zero 2 W, Bookworm | 86 [A] | 100 [A] |
 | `mowgli-lora-base` | above | 27 [M] | 30 [E] |
-| Base-station app | stand-in above; real app in Phase 2 | 25 [M] | 35 [E] |
+| Base-station app | real app, Phase 2 re-measurement | 32 [M] | 40 [E] |
 | `dockerd` + `containerd` | this host; a fresh daemon on a Pi is smaller | 60 [A] | 119 [M] |
 | shim + agent | above | 17 [M] | 26 [M] |
 | cloudflared | above | 20 [M] | 50 [A] |
-| **Total** | | **≈ 235** | **≈ 360** |
+| **Total** | | **≈ 242** | **≈ 365** |
 
-The Pi Zero 2 W leaves 417 MB to Linux, so between about 60 and 180 MB stay
+The Pi Zero 2 W leaves 417 MB to Linux, so between about 50 and 175 MB stay
 free **[E]**. That is enough for steady state, but `docker compose pull`
 (Mowgli Connect updates itself nightly by default) and package upgrades need
 extra memory; enable zram swap and keep the base app small. A 1 GB board has
@@ -349,9 +350,28 @@ local benchmark above **[M]**:
 
 ## Phase 2 re-measurement
 
-Pending: the base-station app does not exist yet. When it does, rerun
-`load_driver.py` and the Mowgli Connect bench against it and record the
-results here.
+`mowgli-base-station` (host/mowgli_base) under the same load as the
+stand-in: live RTCM mix with NMEA from `rtcm_source.py` over TCP, the fake LoRa
+API polled every 2 s, 60 s windows, Python 3.14 on the x86 host **[M]**:
+
+| Load | CPU, % of one i7 core | RSS | HTTP | RTCM per reader |
+| --- | ---: | --- | --- | --- |
+| 1 reader on 2101, 1 browser polling status + page every 2 s | 0.40 | 32.1 MB | 60 requests, 0 errors | 2,168 B/s |
+| 3 readers, 5 browsers at 2 req/s each | 0.81 | 32.4 MB | 1,218 requests, 0 errors | 2,168 B/s |
+
+The real app costs about a third more CPU and 8 MB more memory than the
+stand-in: it parses NMEA and keeps per-type statistics, and the page and
+script are larger. The estimates above use these numbers. The Mowgli Connect
+bench was not repeated with the real app; the agent's cost depends on request
+rate and size, which are similar.
+
+```bash
+python3 -m tools.base_bench.fake_lora_api --port 19608 &
+python3 -m tools.base_bench.rtcm_source --scenario live --nmea --tcp-listen 127.0.0.1:12102 &
+mowgli-base-station run --config measure.yaml &   # tcp source 12102, output 12101, http 18581
+python3 -m tools.base_bench.load_driver --pid $! --tcp-port 12101 --http-port 18581 \
+  --path /api/v1/status --path / --tcp-readers 1 --http-pollers 1 --poll-interval 2 --duration 60
+```
 
 ## Re-run
 

@@ -1,0 +1,69 @@
+# mowgli-base-station: RTK base receiver -> RTCM3 on TCP 127.0.0.1:2101
+# (read by mowgli-lora-base), status API and web UI.
+# Validate with: mowgli-base-station check-config --config /etc/mowgli-lora/base-station.yaml
+gnss:
+  # um98x, zed-f9p or generic. Only used for labels; the service never
+  # writes to the receiver. Configure it with "mowgli-base-station receiver".
+  receiver: um98x
+  reconnect_seconds: 2
+  source:
+    type: serial
+    # Find this with: ls -l /dev/serial/by-id/   (Pi UART: /dev/serial0)
+    device: /dev/serial/by-id/usb-REPLACE_WITH_YOUR_RECEIVER-if00
+    baudrate: 115200
+    # Or read a receiver exposed over TCP:
+    # type: tcp
+    # host: 192.0.2.10
+    # port: 5017
+
+# Raw RTCM3 frames, unchanged, for mowgli-lora-base (rtcm.input tcp 127.0.0.1:2101).
+rtcm_output:
+  bind: 127.0.0.1
+  port: 2101
+
+# Optional NTRIP caster for other rovers. Off by default. Plain TCP without
+# TLS: only expose it on a trusted network or through a VPN.
+ntrip:
+  enabled: false
+  # bind: 0.0.0.0
+  # port: 2102
+  # mountpoint: MOWGLI
+  # username: rover
+  # password_hash: <output of: mowgli-base-station hash-password>
+
+http:
+  # Always on, loopback only, no password (ssh -L 8086:127.0.0.1:8086 pi@base).
+  local:
+    bind: 127.0.0.1
+    port: 8086
+  # Opt-in LAN access. A password is required. Plain HTTP: anyone on the
+  # network can read the traffic, including the password.
+  lan:
+    enabled: false
+    # bind: 0.0.0.0
+    # port: 8087
+    # username: admin
+    # password_hash: <output of: mowgli-base-station hash-password>
+  # For the Mowgli Connect agent container (host/connect/docker-compose.yaml).
+  # Binds the Docker host-gateway address and serves only Docker bridge peers;
+  # Mowgli Connect signs users in before it forwards a request.
+  connect:
+    enabled: false
+    # bind: 172.17.0.1
+    # port: 4006
+    # allowed_peers: [172.16.0.0/12]
+
+# The LoRa base service (mowgli-lora-base) health and API port.
+lora:
+  url: http://127.0.0.1:9608
+  poll_seconds: 2
+  timeout_seconds: 2
+
+# Allow the web UI and API to ask the robot to stop, return to dock or start
+# mowing. Off by default. STOP is not an emergency stop, and every command
+# depends on the LoRa link; the LoRa service and the robot can refuse it.
+robot_commands:
+  enabled: false
+
+logging:
+  level: INFO

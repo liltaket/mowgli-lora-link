@@ -54,7 +54,7 @@ jobs:
             mowgli-lora-soak \
             mowgli-lora-rtcm-inspect mowgli-lora-rtcm-compare \
             mowgli-lora-rtcm-record mowgli-lora-rtcm-replay \
-            mowgli-lora-mowgli-rtcm mowgli-lora-pair; do
+            mowgli-lora-mowgli-rtcm mowgli-lora-pair mowgli-base-station; do
             command -v "$command"
             "$command" --help >/dev/null
           done

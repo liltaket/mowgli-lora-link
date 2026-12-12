@@ -1,0 +1,130 @@
+:root {
+  --paper: #eef1ea;
+  --ink: #1e2b30;
+  --quiet: #5f6b6d;
+  --rule: #c9d0c7;
+  --survey: #f2c230;
+  --ok: #2f7a4d;
+  --warn: #a86a12;
+  --fault: #b3261e;
+  --font: "Avenir Next", "Segoe UI", Roboto, "Helvetica Neue", system-ui, sans-serif;
+  --step-0: 1rem;
+  --step-1: 1.25rem;
+  --step-2: 1.6rem;
+  --step-3: clamp(1.75rem, 5.5vw, 2.6rem);
+}
+
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 var(--step-0)/1.5 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+
+h1, h2, h3, p, dl, dd, ol { margin: 0; }
+
+/* The one loud element: an instrument-yellow readout of the base state. */
+.band {
+  margin: 0.75rem;
+  padding: 1.25rem 1.25rem 1.4rem;
+  background: var(--survey);
+  border: 3px solid var(--ink);
+  border-radius: 14px;
+  border-left-width: 14px;
+}
+.band[data-state="ok"] { border-left-color: var(--ok); }
+.band[data-state="warn"] { border-left-color: var(--warn); }
+.band[data-state="fault"] { border-left-color: var(--fault); }
+.band-place { font-size: 0.95rem; font-weight: 600; }
+.band h1 {
+  margin-top: 0.35rem;
+  font-size: var(--step-3);
+  line-height: 1.12;
+  font-weight: 750;
+  letter-spacing: -0.01em;
+  max-width: 22ch;
+}
+.band-sub { margin-top: 0.6rem; max-width: 60ch; }
+
+.grid {
+  display: grid;
+  gap: 0 2.5rem;
+  padding: 0 1.25rem;
+  max-width: 72rem;
+}
+@media (min-width: 760px) {
+  .band { margin: 1.25rem; padding: 1.75rem 2rem 2rem; }
+  .grid { display: block; columns: 2; column-gap: 2.5rem; padding: 0 1.25rem 0 2rem; }
+  .block { break-inside: avoid; }
+}
+
+.block { padding: 1.4rem 0 1.6rem; border-top: 2px solid var(--ink); }
+.block h2 { font-size: var(--step-2); font-weight: 700; line-height: 1.2; }
+.block h3 { font-size: var(--step-1); font-weight: 650; margin-top: 1.6rem; }
+
+.hint { color: var(--quiet); margin-top: 0.35rem; max-width: 60ch; }
+
+.facts {
+  display: grid;
+  grid-template-columns: minmax(8rem, max-content) 1fr;
+  gap: 0.35rem 1.25rem;
+  margin-top: 0.9rem;
+}
+.facts dt { color: var(--quiet); }
+.facts dd { font-weight: 600; overflow-wrap: anywhere; }
+.facts dd.is-ok { color: var(--ok); }
+.facts dd.is-warn { color: var(--warn); }
+.facts dd.is-fault { color: var(--fault); }
+
+.warning {
+  margin-top: 0.6rem;
+  padding: 0.75rem 0.9rem;
+  border: 2px solid var(--ink);
+  border-radius: 10px;
+  background: #fff;
+  max-width: 60ch;
+}
+
+.actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 1rem; }
+.cmd {
+  min-height: 3rem;
+  padding: 0.6rem 1.1rem;
+  font: 650 1.05rem/1.2 var(--font);
+  color: var(--ink);
+  background: #fff;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.cmd-stop { background: var(--ink); color: #fff; flex: 1 1 100%; }
+.cmd[aria-pressed="true"] { background: var(--survey); color: var(--ink); }
+.cmd:disabled { opacity: 0.45; cursor: not-allowed; }
+.cmd:focus-visible, a:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.cmd-stop:focus-visible { outline-color: var(--survey); }
+
+.history { list-style: none; padding: 0; margin-top: 1rem; display: grid; gap: 0.6rem; }
+.history li { border-left: 4px solid var(--rule); padding: 0.2rem 0 0.2rem 0.75rem; }
+.history li[data-final="ok"] { border-left-color: var(--ok); }
+.history li[data-final="bad"] { border-left-color: var(--fault); }
+.history .what { font-weight: 650; }
+.history .steps { color: var(--quiet); }
+.history .steps b { color: var(--ink); font-weight: 650; }
+
+.table-wrap { overflow-x: auto; margin-top: 1rem; }
+table { border-collapse: collapse; width: 100%; min-width: 20rem; }
+caption { text-align: left; color: var(--quiet); padding-bottom: 0.4rem; }
+th, td { text-align: left; padding: 0.35rem 0.75rem 0.35rem 0; border-bottom: 1px solid var(--rule); }
+th { font-weight: 600; color: var(--quiet); }
+td:not(:first-child), th:not(:first-child) { text-align: right; }
+tr.is-odd td:first-child::after { content: " not recommended"; color: var(--warn); font-weight: 600; }
+
+.foot { padding: 1.5rem 2rem 2.5rem; color: var(--quiet); font-size: 0.9rem; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .band { transition: border-color 300ms ease; }
+}

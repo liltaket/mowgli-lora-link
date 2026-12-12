@@ -20,11 +20,15 @@ import time
 import tty
 from pathlib import Path
 
+from host.mowgli_base.status import encode_rtcm_1005, lla_to_ecef
 from tools.lora_usb.application import synthetic_rtcm
 from tools.lora_usb.rf_budget import RTCM_SCENARIOS, RtcmMessage
 
 DEFAULT_LATITUDE = 59.0
 DEFAULT_LONGITUDE = 18.0
+
+
+BASE_1005 = encode_rtcm_1005(1, *lla_to_ecef(59.0, 18.0, 64.579))
 
 
 def scenario_messages(key: str) -> tuple[RtcmMessage, ...]:
@@ -39,7 +43,12 @@ def epoch_frames(messages: tuple[RtcmMessage, ...], epoch: int) -> list[bytes]:
     frames = []
     for message in messages:
         period = max(1, round(message.interval_s))
-        if epoch % period == 0:
+        if epoch % period != 0:
+            continue
+        if message.message_type == 1005 and message.frame_bytes == 25:
+            # A decodable station position, matching the NMEA position below.
+            frames.append(BASE_1005)
+        else:
             frames.append(
                 synthetic_rtcm(message.message_type, message.frame_bytes, seed=epoch)
             )

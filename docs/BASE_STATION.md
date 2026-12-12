@@ -1,0 +1,366 @@
+# RTK base station
+
+`mowgli-base-station` turns a Linux board with a GNSS receiver into the RTK base
+for the LoRa link. It reads the receiver, passes its RTCM3 frames unchanged to
+`mowgli-lora-base`, and serves a status page and a small API.
+
+**Status: software only.** It has been tested with unit tests, a fake receiver
+(TCP and pseudo-terminal), a fake LoRa service API, and the Mowgli Connect
+agent container against a fake relay. Nothing here has run on a Raspberry Pi,
+a real GNSS receiver, a radio, or the real Mowgli Connect relay. The receiver
+configuration commands come from vendor documentation and have not been sent
+to a receiver.
+
+For why a Raspberry Pi 4 is recommended and a Pi Zero 2 W is the minimum, see
+[Base-station computer sizing](research/BASE_STATION_COMPUTE.md).
+
+## How the pieces fit
+
+```text
+GNSS antenna (fixed, surveyed)
+  └─ GNSS receiver (UM98x or ZED-F9P)  ── USB or UART ──┐
+                                                        │ reads only
+                                               mowgli-base-station
+                                                │   │        │
+                    RTCM3 on TCP 127.0.0.1:2101 ┘   │        └ HTTP: status page and API
+                                                │   │            127.0.0.1:8086 (local)
+                                   mowgli-lora-base │            LAN :8087 (opt-in, password)
+                                    │   HTTP 127.0.0.1:9608      172.17.0.1:4006 (Mowgli Connect)
+                    USB             │   (status, robot commands)
+                         XIAO ESP32-S3 LoRa modem  ))) 869 MHz )))  robot
+```
+
+- The receiver port belongs to `mowgli-base-station`. It opens a serial port
+  exclusively and never writes to it, so it never changes the receiver's
+  configuration on its own.
+- `mowgli-lora-base` reads `127.0.0.1:2101` as before (`rtcm.input` in
+  `host/config/base.example.yaml` already points there). Nothing changes in
+  the RTCM fragment and scheduling path.
+- The status page asks the LoRa service on port 9608 for modem, link and robot
+  data, and forwards robot commands to it. Endpoints the LoRa service does not
+  offer yet show as "not available".
+
+## Hardware
+
+| Part | Recommended | Notes |
+| --- | --- | --- |
+| Computer | Raspberry Pi 4 Model B, 1 or 2 GB | Pi Zero 2 W works with less headroom; see the sizing note. |
+| Storage | High-endurance microSD (or a USB SSD) | Use the read-only root below. |
+| Power | Official 5.1 V 3 A USB-C supply | A Pi 4 with receiver and modem stays well below 15 W; not measured. |
+| GNSS receiver | Multi-band RTK receiver with base mode: Unicore UM980/UM982, or u-blox ZED-F9P | Needs RTCM3 MSM4 output and a survey-in or fixed-position mode. |
+| GNSS antenna | Multi-band survey or helical antenna | Fixed mount, open sky; see below. |
+| LoRa modem | XIAO ESP32-S3 with the Wio-SX1262 board | See [Hardware and pinout](HARDWARE.md). |
+
+### Wiring
+
+**Pi 4 or Pi 3B+:** plug the receiver and the modem into two USB ports. Find
+their stable names with `ls -l /dev/serial/by-id/` and use those paths.
+
+**Pi Zero 2 W:** it has one USB data port. Put the modem on it (USB OTG
+adapter) and the receiver on the UART, both at 3.3 V logic:
+
+| Pi Zero 2 W pin | Receiver |
+| --- | --- |
+| 8 (GPIO14, TXD) | RX |
+| 10 (GPIO15, RXD) | TX |
+| 6 (GND) | GND |
+
+Then in `/boot/firmware/config.txt` add `dtoverlay=disable-bt` (gives the full
+PL011 UART to the GPIO pins), disable the serial login console with
+`raspi-config` (Interface options, Serial port: login shell no, hardware yes),
+reboot, and use `/dev/serial0` as the device. Power the receiver from the Pi's
+3.3 V or 5 V pin only if its datasheet allows; otherwise give it its own
+supply with a shared ground.
+
+### Antenna
+
+The base antenna must not move: rovers compute their position relative to
+the coordinate the base broadcasts (RTCM 1005). Mount it rigidly with a clear
+view of the sky above about 10–15° elevation, away from walls, metal roofs
+and trees that reflect signals, and use a ground plane if the antenna needs
+one. A survey-in only averages the receiver's own standalone position (metre
+level); for repeatable absolute coordinates, enter a known position instead
+(see below). Antenna placement and LoRa range are covered in
+[Antenna and range](ANTENNA_AND_RANGE.md).
+
+## Install
+
+As on the other hosts (see [host/README.md](../host/README.md)), from a
+release checkout:
+
+```bash
+sudo useradd --system --home /nonexistent --shell /usr/sbin/nologin mowgli || true
+sudo apt-get update
+sudo apt-get install --yes python3-venv
+sudo install -d -o root -g mowgli -m 0750 /etc/mowgli-lora
+sudo install -d -o "$USER" -g "$USER" -m 0755 /opt/mowgli-lora-link
+python3 -m venv /opt/mowgli-lora-link/.venv
+/opt/mowgli-lora-link/.venv/bin/pip install .
+sudo chown -R root:root /opt/mowgli-lora-link
+sudo install -m 0640 -g mowgli host/config/base-station.example.yaml /etc/mowgli-lora/base-station.yaml
+sudo install -m 0640 -g mowgli host/config/base.example.yaml /etc/mowgli-lora/base.yaml
+sudo install -m 0644 host/systemd/mowgli-base-station.service host/systemd/mowgli-lora-base.service \
+  /etc/systemd/system/
+```
+
+Edit `/etc/mowgli-lora/base-station.yaml` (at least `gnss.source.device` and
+`gnss.receiver`) and `/etc/mowgli-lora/base.yaml` (the modem device), then:
+
+```bash
+/opt/mowgli-lora-link/.venv/bin/mowgli-base-station check-config --config /etc/mowgli-lora/base-station.yaml
+sudo systemctl daemon-reload
+sudo systemctl enable --now mowgli-base-station mowgli-lora-base
+```
+
+Open the page from another computer through SSH:
+
+```bash
+ssh -L 8086:127.0.0.1:8086 pi@base-station.local
+# then browse to http://localhost:8086/
+```
+
+## Configuration
+
+`host/config/base-station.example.yaml` documents every key. The defaults are
+the safe ones:
+
+| Setting | Default | Why |
+| --- | --- | --- |
+| `rtcm_output` | `127.0.0.1:2101` | Only local programs (`mowgli-lora-base`) read the raw stream. |
+| `http.local` | `127.0.0.1:8086`, no password | Loopback only; must be a loopback address. Requests whose `Host` header is not a loopback name are refused, so a web page cannot reach it through DNS rebinding. |
+| `http.lan` | off | When on, every request needs HTTP Basic credentials (`username` + `password_hash`). It is plain HTTP: anyone on the network can read the traffic and the password. Prefer SSH forwarding or Mowgli Connect. |
+| `http.connect` | off | For the Mowgli Connect agent; see below. |
+| `ntrip` | off | Optional NTRIP caster for other rovers, with its own credentials. Plain TCP. |
+| `robot_commands.enabled` | `false` | The page shows the buttons disabled until this is `true`. |
+
+Create password hashes with:
+
+```bash
+mowgli-base-station hash-password
+```
+
+The service runs as `Type=notify` with a 30 s systemd watchdog. It withholds
+the watchdog ping only when its own receiver or HTTP threads stop; a missing
+or unplugged receiver is reported on the page and in `/healthz` (HTTP 503),
+not "fixed" by restarting.
+
+### API
+
+All responses are JSON and uncached.
+
+| Method and path | Returns |
+| --- | --- |
+| `GET /healthz` | `{"ok", "gnss_connected", "rtcm_fresh", "last_rtcm_age_s"}`; 200 when RTCM arrived in the last 5 s, else 503 |
+| `GET /api/v1/status` | Everything below in one object, as the page uses it |
+| `GET /api/v1/gnss` | Receiver connection, fix (GGA), RMC validity, DOP (GSA), satellites in view (GSV), survey-in (UBX-NAV-SVIN), broadcast position (RTCM 1005/1006) |
+| `GET /api/v1/rtcm` | Frame and byte counts, rate over 10 s, per-type count, interval and age, output clients |
+| `GET /api/v1/lora` | LoRa service health and `/v1/status`, or `{"available": false, "reason": ...}` |
+| `GET /api/v1/robot/telemetry` | The LoRa service's robot telemetry, or not available |
+| `POST /api/v1/robot/commands` | `{"command": "stop" | "home" | "start"}`, forwarded to the LoRa service |
+| `GET /api/v1/robot/commands/<id>` | Command state from the LoRa service |
+
+`POST` requests need `Content-Type: application/json`, and a browser's
+`Origin` must match the `Host` it sent. At most one command per second is
+forwarded.
+
+## Configure the receiver
+
+The service never sends anything to the receiver. To put a receiver into
+base mode, generate the configuration, read it, stop the service (it holds the
+port exclusively), apply it, and start the service again.
+
+```bash
+# Survey-in for 10 minutes (u-blox: until accuracy is under 2 m and at least 600 s):
+mowgli-base-station receiver generate --receiver um98x --survey-in 600 --receiver-port COM2
+mowgli-base-station receiver generate --receiver zed-f9p --survey-in 600 --survey-accuracy 2.0 --receiver-port USB
+
+# Known position, WGS84 ECEF metres or latitude/longitude/ellipsoidal height:
+mowgli-base-station receiver generate --receiver zed-f9p --ecef 3100773.2734 1011608.3960 5462777.7685
+mowgli-base-station receiver generate --receiver um98x --lla 59.3293000 18.0686000 45.000 --save
+
+sudo systemctl stop mowgli-base-station
+mowgli-base-station receiver apply --receiver um98x --survey-in 600 --save \
+  --device /dev/serial/by-id/usb-...-if00 --baudrate 115200 --yes
+sudo systemctl start mowgli-base-station
+```
+
+`apply` refuses to run without `--yes`, opens the port exclusively, sends each
+command and reports the receiver's replies (Unicore `response: OK`, u-blox
+UBX-ACK-ACK/NAK). Without `--save` the receiver forgets the configuration at
+power-off. Prefer a fixed position (`--ecef` or `--lla`) once you know the
+antenna's coordinate: a survey-in is repeated after every restart and can
+shift the base by decimetres to metres each time.
+
+The plan both receivers get:
+
+| RTCM message | Interval | Purpose |
+| --- | --- | --- |
+| 1005 | 10 s | Base antenna reference point |
+| 1033 | 10 s, optional (`--with-1033`, UM98x only) | Receiver and antenna descriptors |
+| 1074, 1084, 1094, 1124 | 1 s | MSM4 observations: GPS, GLONASS, Galileo, BeiDou |
+| 1230 | 10 s (`--no-1230` to drop) | GLONASS code-phase biases |
+| 1006, 1077/1087/1097/1127 | off | Replaced by 1005 and MSM4 |
+| 1019, 1020, 1042, 1044, 1045, 1046 | off | Ephemerides: the rover receives them from the satellites |
+| 1104, 1107, 1114, 1117 | off | SBAS and QZSS MSM; not used |
+
+This is the `msm4-4c` plan from the [RF assessment](RF_COMPLIANCE_ASSESSMENT.md),
+about 1 kB/s.
+
+Vendor sources and what is not verified:
+
+- Unicore "N4 Products Commands and Logs Reference Book" R1.1 (2023-05):
+  `MODE BASE TIME <s>`, `MODE BASE <x> <y> <z>`, `RTCMxxxx [port] <period>`,
+  `UNLOG [port] <message>`, `SAVECONFIG`. RTCM1230 is not in R1.1's list of
+  supported messages, although deployed UM98x bases send it; if the receiver
+  rejects the command, use `--no-1230`. The reply format used to check
+  success is taken from the manual's examples.
+- u-blox "F9 HPG 1.32 Interface Description" (UBX-22008968 R01):
+  UBX-CFG-VALSET with CFG-TMODE-* (mode, ECEF position in cm plus 0.1 mm,
+  survey-in duration and accuracy limit) and CFG-MSGOUT-RTCM_3X_* rates for the
+  chosen port. Output rates are per navigation epoch, so the intervals assume
+  the default 1 Hz rate. The ZED-F9P does not output ephemerides or 1033.
+  NAV-SVIN output is enabled so the page can show survey-in progress.
+- The height datum of `MODE BASE <lat> <lon> <height>` is not stated in the
+  Unicore manual. The tool therefore converts `--lla` to ECEF (ellipsoidal
+  height) for both receivers.
+
+## What the page shows
+
+- **The top band** says in one sentence whether the base is sending
+  corrections, waiting for a receiver, or receiving no RTCM, and whether
+  `mowgli-lora-base` is reading port 2101.
+- **Robot**: telemetry relayed over LoRa (state, battery, GNSS fix, correction
+  age), and the command buttons. Stop goes out on the first tap; Return to dock
+  and Start mowing need a second tap within 5 seconds. Each command lists its
+  states as they change: waiting for the radio, sent over LoRa, confirmed by
+  the robot, refused, expired, or could not be sent.
+- **Radio link**: whether the LoRa service runs, modem and radio state,
+  profile, corrections sent, when the robot was last heard, RSSI and SNR.
+- **Base receiver**: fix, satellites, DOP, survey-in progress (u-blox), the
+  broadcast position decoded from RTCM 1005, and the receiver's own position.
+- **Corrections**: rate, last message, readers, and each RTCM type with its
+  interval. Types the plan above turns off are marked "not recommended".
+
+The page updates every 2 seconds by polling. It does not use server-sent
+events because Cloudflare quick tunnels do not carry them.
+
+### Robot commands
+
+**Stop is not an emergency stop.** It asks the mower to halt in place. Use the
+mower's own stop button in an emergency. Every command goes over the LoRa link
+and arrives only while the link works; the LoRa service and the robot can each
+refuse it.
+
+The only commands are `stop` (halt in place), `home` (return to the dock) and
+`start` (start mowing). There are no blade, motor, joystick, emergency-reset
+or map commands, and the API rejects anything else before it reaches the LoRa
+service.
+
+The LoRa service contract the page is written against, on `127.0.0.1:9608`:
+
+| Endpoint | Response |
+| --- | --- |
+| `GET /healthz` | Existing health JSON |
+| `GET /v1/status` | `{modem{connected, radio_ready, profile_id, profile_name}, rtcm{source_connected, frames_sent, bytes_per_s, last_frame_age_s}, robot_link{last_rx_age_s, rssi_dbm, snr_db}}`, unknown values `null` |
+| `GET /v1/robot/telemetry` | `{"available", "age_s", "telemetry"}` with `battery_mv, battery_percent, latitude, longitude, speed_m_s, fix_type, satellites, rtcm_age_ms, state, emergency` (all nullable) |
+| `POST /v1/robot/commands` | `{"command": "stop" \| "home" \| "start"}` → 202 `{"id", "command", "state": "pending"}`, 403 `{"error": "commands_disabled"}`, 400 `{"error": "command_not_allowed"}` |
+| `GET /v1/robot/commands/<id>` | `{"id", "command", "state", "result", "created_at", "updated_at"}`, state one of `pending, sent, acked, rejected, expired, failed` |
+
+Today `mowgli-lora-base` serves only `/healthz` and `/metrics`. Until it offers
+the rest, the page shows the radio service's health checks, "not available"
+for telemetry, and commands fail with "this radio service version cannot send
+commands". `tools/base_bench/fake_lora_api.py` implements the whole contract
+for tests.
+
+## Remote access with Mowgli Connect
+
+[Mowgli Connect](https://github.com/liltaket/mowgli-connect) gives the page a
+private HTTPS address through a Cloudflare tunnel, behind GitHub sign-in on the
+relay. Its agent runs in Docker; the base-station app does not.
+
+**Why systemd for the app and Docker only for the agent.** The app needs the
+receiver's serial port, starts before the network, and must stay small on a
+Pi Zero 2 W; a hardened systemd unit gives it that with no container runtime
+in the RTCM path. The Mowgli Connect agent is shipped only as a container
+image, and its egress lock (which keeps cloudflared from reaching anything but
+the agent) needs a Docker Compose network. So Docker is only needed if you
+want Mowgli Connect.
+
+Setup:
+
+1. Install Docker Engine with the Compose plugin (`docker compose`).
+2. In `/etc/mowgli-lora/base-station.yaml` set `http.connect.enabled: true`
+   and restart the service. It then also listens on the Docker host-gateway
+   address `172.17.0.1:4006` and serves only clients from Docker bridge
+   networks (`172.16.0.0/12`); other hosts get 403. If Docker uses another
+   address pool, set `bind` and `allowed_peers` to match.
+3. Copy `host/connect/docker-compose.yaml` and `host/connect/env.example`
+   (renamed `.env`) to a directory such as `~/mowgli-base-connect`, set
+   `MC_RELAY_URL` and `MC_ROBOT_NAME`, and run `docker compose up -d`.
+4. Read the pairing code with `docker logs mowgli-base-connect`, sign in on
+   the relay with GitHub, and enter the code.
+5. Press Open on the relay. The browser opens the base-station page at the
+   device's own address. Owners can use the commands; members with the viewer
+   role can only read (the agent's `generic` profile allows viewers `GET` and
+   `HEAD` only).
+
+The agent signs users in, checks their role and the request `Origin` before it
+forwards anything, so the `connect` listener has no password of its own. It
+relies on that listener being reachable only from the Docker bridge.
+
+What was checked locally: the agent image in the generic profile in front of
+the page, with a fake relay, sign-in by grant, 401 without a session, owner
+`GET`s through the agent, and the agent's added headers. The page has a
+`<head>`, so the agent can inject its WebSocket helper, and the page's
+Content-Security-Policy allows same-origin scripts. Pairing with the real
+relay and a real tunnel has not been tried.
+
+Suggestions for the Mowgli Connect project (not changed here):
+
+- The installer always writes `MC_PROFILE: mowgli`; an option such as
+  `--profile generic --upstream URL` would let it install the agent for a base
+  station.
+- The relay treats every device as a robot; a device type or label would tell
+  a base station from a mower.
+- Document that the generic profile has no WebSocket throttle and that quick
+  tunnels cannot carry server-sent events.
+
+## Running 24/7
+
+- **Read-only root.** Enable `raspi-config` → Performance options → Overlay
+  file system once installed and configured. Writes then go to RAM and are lost
+  at reboot, so power cuts cannot corrupt the card. Turn it off to update.
+  Docker needs a writable `/var/lib/docker`: with Mowgli Connect, either leave
+  the overlay off and use a USB SSD, or put Docker's data on a separate
+  writable partition.
+- **Logs.** Set `Storage=volatile` and `RuntimeMaxUse=16M` in
+  `/etc/systemd/journald.conf` to keep the journal in RAM.
+- **Swap.** Use zram (`sudo apt install zram-tools`) instead of a swap file;
+  on a 512 MB board it covers image pulls during Mowgli Connect updates.
+- **Watchdogs.** The unit's `WatchdogSec=30` restarts a hung service. Enable
+  the hardware watchdog for a hung kernel with `RuntimeWatchdogSec=15` in
+  `/etc/systemd/system.conf`.
+- **Restarts.** Both services restart on failure and reconnect to the receiver,
+  the modem and each other on their own, in any start order.
+- **Time.** The service uses monotonic clocks for ages; set NTP anyway so logs
+  are useful.
+- **Power.** Use the official supply. Brown-outs are the commonest cause of
+  SD-card corruption; a small UPS HAT adds ride-through.
+- **Memory.** The unit caps the app at 192 MB (`MemoryMax`). Measured use on
+  the development host was 32 MB.
+
+## Local test without hardware
+
+```bash
+python3 -m tools.base_bench.fake_lora_api --port 9608 &
+python3 -m tools.base_bench.rtcm_source --scenario live --nmea --epochs 30 \
+  --pty-link /tmp/gnss --start-delay 3 --record sent.rtcm3 &
+# config: gnss.source serial /tmp/gnss, robot_commands.enabled true
+mowgli-base-station run --config base-station.yaml &
+nc 127.0.0.1 2101 > received.rtcm3 &
+mowgli-lora-rtcm-compare sent.rtcm3 received.rtcm3
+curl -s http://127.0.0.1:8086/api/v1/status
+```
+
+Start `nc` before the source begins sending (the 3 s start delay), or the
+comparison will report frames the reader missed.
