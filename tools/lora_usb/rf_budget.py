@@ -19,8 +19,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .airtime import (
-    FIRMWARE_PHY,
-    FIRMWARE_PHY_RANGE,
     LEGACY_BENCH_PHY,
     TELEMETRY_AIR_BYTES,
     LoRaPhy,
@@ -427,16 +425,6 @@ PLANS: tuple[Plan, ...] = (
         "current-lab17",
         "retired modem_lab_17dbm build: same PHY, +17 dBm conducted",
         Emission(868.3e6, LEGACY_BENCH_PHY, 17),
-    ),
-    Plan(
-        "fw-p-sf5",
-        "firmware profile 2 (modem): 869.85 MHz SF5/BW250, +4 dBm conducted",
-        Emission(869.85e6, FIRMWARE_PHY, 4),
-    ),
-    Plan(
-        "fw-p-sf6",
-        "firmware profile 3 (modem_range): 869.85 MHz SF6/BW250, +4 dBm conducted",
-        Emission(869.85e6, FIRMWARE_PHY_RANGE, 4),
     ),
     Plan(
         "p-bw125",

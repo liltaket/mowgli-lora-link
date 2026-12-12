@@ -165,7 +165,7 @@ class RegulatoryArithmeticTests(unittest.TestCase):
             self.assertEqual(bands_for(Emission(center, LEGACY_BENCH_PHY, 0)), [])
 
     def test_firmware_profiles_fit_band_p_at_default_power(self):
-        for key, margin_db in (("fw-p-sf5", 2.9), ("fw-p-sf6", 2.9)):
+        for key, margin_db in (("p-bw250", 2.9), ("p-sf6-bw250", 2.9)):
             plan = self.plan(key)
             self.assertIn("P", [b.key for b in bands_for(plan.emission)])
             self.assertLessEqual(plan.emission.erp_mw, 5.0)
