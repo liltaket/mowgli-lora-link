@@ -638,6 +638,11 @@ def main(argv: list[str] | None = None) -> int:
     base_metrics, robot_metrics = Metrics(), Metrics()
     base_transport = ModemTransport(args.base_port, base_metrics)
     robot_transport = ModemTransport(args.robot_port, robot_metrics)
+    # Keep the profile check live for the whole run: a modem that reconnects
+    # with other firmware must stop transmitting, not inherit the start-up
+    # check made through a separate client.
+    base_transport.allowed_profiles = frozenset({profile_id})
+    robot_transport.allowed_profiles = frozenset({profile_id})
     recorder = SoakRecorder()
     base = BaseService(
         ServiceConfig("base", ModemConfig(args.base_port), rtcm_filter=filter_config),

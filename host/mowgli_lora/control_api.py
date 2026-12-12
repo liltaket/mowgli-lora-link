@@ -11,13 +11,24 @@ The API is loopback-only unless explicitly configured otherwise. Requests
 must name a loopback ``Host`` (DNS-rebinding guard) and POST bodies must be
 ``application/json`` (a browser cannot send that cross-origin without a CORS
 preflight, which this server never grants).
+
+Loopback TCP cannot tell local users apart, so ``POST /v1/robot/commands``
+additionally requires ``Authorization: Bearer <token>``. The token lives in a
+``0600`` file owned by the service user (default
+``/var/lib/mowgli-lora/api-token``); the base service creates it on first
+start when commands are enabled. Other local accounts cannot read it.
 """
 
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import json
+import logging
+import os
 import re
+import secrets
+import stat
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -25,6 +36,50 @@ from collections.abc import Callable, Mapping
 from tools.lora_usb.application import TelemetryV2
 
 from .telemetry import sample_to_api
+
+LOG = logging.getLogger(__name__)
+TOKEN_HEX_CHARS = 64
+TOKEN_PATTERN = re.compile(r"[0-9a-f]{64}")
+
+
+def load_or_create_api_token(path: str) -> bytes | None:
+    """Return the command API token, creating a ``0600`` file if absent.
+
+    Returns ``None`` (commands refused) when the file cannot be created or is
+    not a private regular file owned by this user with a valid token.
+    """
+    try:
+        try:
+            descriptor = os.open(
+                path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+            )
+        except FileExistsError:
+            pass
+        else:
+            with os.fdopen(descriptor, "w") as output:
+                output.write(secrets.token_hex(TOKEN_HEX_CHARS // 2) + "\n")
+                output.flush()
+                os.fsync(output.fileno())
+            LOG.info("created command API token file %s", path)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor) as handle:
+            info = os.fstat(handle.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077
+            ):
+                LOG.error("%s must be a 0600 file owned by this user", path)
+                return None
+            token = handle.read(TOKEN_HEX_CHARS + 2).strip()
+    except OSError as exc:
+        LOG.error("command API token unavailable (%s): %s", path, exc)
+        return None
+    if not TOKEN_PATTERN.fullmatch(token):
+        LOG.error("%s does not contain a %d-character hex token", path, TOKEN_HEX_CHARS)
+        return None
+    return token.encode()
+
 
 COMMAND_PATH = re.compile(r"/v1/robot/commands/([0-9a-f]{16})")
 LOOPBACK_HOSTS = re.compile(r"(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?")
@@ -89,10 +144,16 @@ class BaseApi:
     MAX_BODY = 1024
 
     def __init__(
-        self, *, enabled: bool = True, allow_any_host: bool = False, monotonic=None
+        self,
+        *,
+        enabled: bool = True,
+        allow_any_host: bool = False,
+        token: bytes | None = None,
+        monotonic=None,
     ) -> None:
         self.enabled = enabled
         self.allow_any_host = allow_any_host
+        self.token = token
         self._monotonic = monotonic or time.monotonic
         self.status: Callable[[float], dict[str, object]] | None = None
         self.link: RobotLinkState | None = None
@@ -138,8 +199,11 @@ class BaseApi:
         content_type = (headers.get("Content-Type") or "").split(";", 1)[0]
         if content_type.strip().lower() != "application/json":
             return 415, {"error": "unsupported_media_type"}
-        if self.controller is None or not self.controller.enabled:
+        if self.controller is None or not self.controller.enabled or not self.token:
             return 403, {"error": "commands_disabled"}
+        supplied = (headers.get("Authorization") or "").encode("latin-1", "replace")
+        if not hmac.compare_digest(supplied, b"Bearer " + self.token):
+            return 401, {"error": "unauthorized"}
         try:
             document = json.loads(body)
         except ValueError:

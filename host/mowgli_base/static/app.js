@@ -254,6 +254,7 @@ const ERRORS = {
   too_many_commands: "not sent: wait a second between commands",
   lora_service_unreachable: "not sent: the radio service is not reachable",
   commands_not_available: "not sent: this radio service version cannot send commands",
+  lora_command_token_rejected: "not sent: the radio service refused the command token (check lora.token_file)",
 };
 
 async function watch(item, id) {

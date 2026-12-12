@@ -44,5 +44,8 @@ commands:
   expiry_ms: 4000
 api:
   allow_non_loopback: false
+  # POST /v1/robot/commands needs "Authorization: Bearer <token>" from this
+  # 0600 file. Created on first start when commands are enabled.
+  token_file: /var/lib/mowgli-lora/api-token
 logging:
   level: INFO

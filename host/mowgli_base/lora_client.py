@@ -107,10 +107,25 @@ def normalize_command(body: object) -> dict[str, Any] | None:
 
 
 class LoraClient:
-    def __init__(self, base_url: str, timeout: float = 2.0) -> None:
+    def __init__(
+        self, base_url: str, timeout: float = 2.0, token_file: str | None = None
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.token_file = token_file
         self._opener = urllib.request.build_opener(_NoRedirect)
+
+    def _token(self) -> str | None:
+        """Read the command token on each use; the LoRa service creates it."""
+        if not self.token_file:
+            return None
+        try:
+            with open(self.token_file, encoding="ascii") as handle:
+                token = handle.read(130).strip()
+        except (OSError, UnicodeDecodeError) as exc:
+            LOG.debug("LoRa command token unreadable: %s", exc)
+            return None
+        return token or None
 
     def _request(
         self, method: str, path: str, body: dict[str, Any] | None = None
@@ -121,6 +136,9 @@ class LoraClient:
         request.add_header("Accept", "application/json")
         if data is not None:
             request.add_header("Content-Type", "application/json")
+            token = self._token()
+            if token is not None:
+                request.add_header("Authorization", f"Bearer {token}")
         try:
             with self._opener.open(request, timeout=self.timeout) as response:
                 status, raw = response.status, response.read(MAX_RESPONSE_BYTES + 1)
@@ -190,6 +208,9 @@ class LoraClient:
             return 503, {"error": "lora_service_unreachable"}
         if status == 404:
             return 501, {"error": "commands_not_available"}
+        if status == 401:
+            # The LoRa service's token file is missing, unreadable or rotated.
+            return 503, {"error": "lora_command_token_rejected"}
         if status == 202:
             normalized = normalize_command(body)
             if normalized is None:

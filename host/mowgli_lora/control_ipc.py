@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -184,6 +185,10 @@ class LocalControlServer:
                 "id": command_id,
                 "command": command,
                 "deadline_ms": remaining_ms,
+                # Both processes run on one host and share CLOCK_MONOTONIC, so
+                # the absolute deadline also covers time spent in the socket
+                # buffer or a stalled adapter.
+                "deadline_monotonic": deadline,
             }
         )
         if sent:
@@ -240,7 +245,11 @@ class LocalControlServer:
         if self.channel is None:
             return
         for message in self.channel.read_messages():
-            self._handle(message, now)
+            try:
+                self._handle(message, now)
+            except (TypeError, ValueError):
+                # A malformed adapter message must not stop RTCM delivery.
+                self.metrics.add("control_messages_malformed")
         self.channel.flush()
         if self.channel.closed:
             self._drop("closed")
@@ -254,7 +263,12 @@ class LocalControlServer:
             self.metrics.add("control_telemetry_received")
         elif typ == "result":
             command_id, result = message.get("id"), message.get("result")
-            if command_id in self._submitted and result in ADAPTER_RESULTS:
+            if (
+                isinstance(command_id, str)
+                and isinstance(result, str)
+                and command_id in self._submitted
+                and result in ADAPTER_RESULTS
+            ):
                 del self._submitted[command_id]
                 self._results.append((command_id, result))
             else:
@@ -352,6 +366,7 @@ class LocalControlClient:
         command_id = message.get("id")
         command = message.get("command")
         deadline_ms = message.get("deadline_ms")
+        deadline_monotonic = message.get("deadline_monotonic")
         if not isinstance(command_id, str) or not COMMAND_ID.fullmatch(command_id):
             return
         self.commands_received += 1
@@ -361,9 +376,16 @@ class LocalControlClient:
             not isinstance(deadline_ms, int)
             or isinstance(deadline_ms, bool)
             or not 0 < deadline_ms <= 60_000
+        ) or (
+            not isinstance(deadline_monotonic, (int, float))
+            or isinstance(deadline_monotonic, bool)
+            or not math.isfinite(deadline_monotonic)
+            or deadline_monotonic <= now
         ):
             result = "expired"
-        elif self.executor.submit(command_id, command, now + deadline_ms / 1000):
+        elif self.executor.submit(
+            command_id, command, min(now + deadline_ms / 1000, deadline_monotonic)
+        ):
             return
         else:
             result = "busy"

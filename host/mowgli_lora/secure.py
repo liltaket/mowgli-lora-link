@@ -275,9 +275,29 @@ class SecureContext:
             raise AuthenticationFailed("unexpected CoAP header")
         return message
 
-    def _guard(self, operation, *args):
+    def _state_identity(self) -> tuple[int, int] | None:
         try:
-            return operation(*args)
+            state = os.stat(self.directory / SEQUENCE_FILE)
+        except FileNotFoundError:
+            return None
+        return state.st_ino, state.st_mtime_ns
+
+    def _guard(self, operation, *args):
+        before = self._state_identity()
+        try:
+            result = operation(*args)
+            # aiocoap fsyncs its temporary state file and renames it over
+            # sequence.json, but does not fsync the directory. Without that,
+            # a power loss can bring back the previous sequence block and the
+            # sender would reuse AES-CCM nonces. Make the rename durable
+            # before the protected message can reach the radio.
+            if self._state_identity() != before:
+                descriptor = os.open(self.directory, os.O_RDONLY)
+                try:
+                    os.fsync(descriptor)
+                finally:
+                    os.close(descriptor)
+            return result
         except OSError as exc:
             self.fail(f"OSCORE state storage failed: {exc}")
             raise StorageFailure(self.failure) from exc

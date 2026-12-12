@@ -95,7 +95,9 @@ class BaseStationApp:
         self.source = GnssSource(
             config.gnss, self.status, sinks, self.metrics, **kwargs
         )
-        self.lora_client = LoraClient(config.lora.url, config.lora.timeout_seconds)
+        self.lora_client = LoraClient(
+            config.lora.url, config.lora.timeout_seconds, config.lora.token_file
+        )
         self.lora_poller = LoraPoller(self.lora_client, config.lora.poll_seconds)
         self.context = AppContext(
             status=self.status,

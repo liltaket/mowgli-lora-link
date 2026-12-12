@@ -20,6 +20,7 @@ class ModemConfig:
 COMMAND_NAMES = ("stop", "home", "start")
 DEFAULT_COMMAND_ALLOW = ("stop", "home")
 DEFAULT_CONTROL_SOCKET = "/run/mowgli-lora-robot/control.sock"
+DEFAULT_API_TOKEN_FILE = "/var/lib/mowgli-lora/api-token"
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,8 @@ class ServiceConfig:
     telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
     control_socket: str = DEFAULT_CONTROL_SOCKET
     api_allow_non_loopback: bool = False
+    #: Bearer token file for POST /v1/robot/commands (base, commands enabled).
+    api_token_file: str = DEFAULT_API_TOKEN_FILE
 
 
 def _mapping(value: object, name: str) -> dict[str, Any]:
@@ -280,6 +283,12 @@ def load(path: str | Path) -> ServiceConfig:
     api_allow_non_loopback = _bool(
         api.get("allow_non_loopback", False), "api.allow_non_loopback"
     )
+    unknown_api = set(api) - {"allow_non_loopback", "token_file"}
+    if unknown_api:
+        raise ValueError(f"unknown api keys: {sorted(map(str, unknown_api))}")
+    api_token_file = _absolute_path(
+        api.get("token_file", DEFAULT_API_TOKEN_FILE), "api.token_file"
+    )
     return ServiceConfig(
         role=role,
         modem=ModemConfig(
@@ -298,4 +307,5 @@ def load(path: str | Path) -> ServiceConfig:
         telemetry=telemetry,
         control_socket=control_socket,
         api_allow_non_loopback=api_allow_non_loopback,
+        api_token_file=api_token_file,
     )

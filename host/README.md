@@ -296,9 +296,23 @@ sudo rm -r /var/lib/mowgli-lora/robot-export
 ```
 
 Never restore, clone or copy a context that has been used: sequence numbers
-would repeat under the same key. To replace a key, run `mowgli-lora-pair
---rotate` with both paths, copy the new robot context and restart both
-services. There is no default key and no radio path that resets keys.
+would repeat under the same key. There is no default key and no radio path
+that resets keys.
+
+To replace a key, run `mowgli-lora-pair --rotate` with both paths on the
+base. On the robot, stop the service and **replace the whole context
+directory**: the old `sequence.json` (replay window) and `peer-sequence.json`
+(highest accepted base sequence number) belong to the old key, and if they
+stay the robot silently drops every request from the new base context until
+its counter passes the old high-water mark.
+
+```bash
+ssh robot 'sudo systemctl stop mowgli-lora-robot && sudo rm -r /var/lib/mowgli-lora/oscore && sudo install -d -o mowgli -g mowgli -m 0700 /var/lib/mowgli-lora/oscore'
+# then copy settings.json and secret.json exactly as above, and on the robot:
+ssh robot 'sudo systemctl start mowgli-lora-robot'
+```
+
+Restart the base service afterwards so it loads the new base context.
 
 Then set, on the base and robot respectively:
 

@@ -58,6 +58,9 @@ lora:
   url: http://127.0.0.1:9608
   poll_seconds: 2
   timeout_seconds: 2
+  # Written by mowgli-lora-base (0600, same service user) when its robot
+  # commands are enabled; sent as a bearer token with each command.
+  token_file: /var/lib/mowgli-lora/api-token
 
 # Allow the web UI and API to ask the robot to stop, return to dock or start
 # mowing. Off by default. STOP is not an emergency stop, and every command

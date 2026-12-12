@@ -97,3 +97,62 @@ class LoraClientTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LoraClientTokenTest(unittest.TestCase):
+    """The base app forwards the LoRa service's command token on POST only."""
+
+    def serve(self):
+        import http.server
+        import json
+        import threading
+
+        seen: list[tuple[str, str | None]] = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _reply(self):
+                seen.append((self.command, self.headers.get("Authorization")))
+                length = int(self.headers.get("Content-Length", "0"))
+                self.rfile.read(length)
+                body = json.dumps(
+                    {"id": "0" * 16, "command": "stop", "state": "pending"}
+                ).encode()
+                self.send_response(202 if self.command == "POST" else 200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = _reply
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}", seen
+
+    def test_bearer_token_is_sent_with_commands_only(self):
+        import os
+        import tempfile
+
+        url, seen = self.serve()
+        with tempfile.TemporaryDirectory() as directory:
+            token_file = os.path.join(directory, "api-token")
+            with open(token_file, "w") as handle:
+                handle.write("c" * 64 + "\n")
+            client = LoraClient(url, timeout=2, token_file=token_file)
+            self.assertEqual(202, client.send_command("stop")[0])
+            client.command_state("0" * 16)
+            missing = LoraClient(url, timeout=2, token_file=token_file + ".missing")
+            missing.send_command("stop")
+        self.assertEqual(
+            [
+                ("POST", "Bearer " + "c" * 64),
+                ("GET", None),
+                ("POST", None),
+            ],
+            seen,
+        )

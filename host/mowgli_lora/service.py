@@ -24,7 +24,12 @@ from threading import Lock, Thread
 from tools.lora_usb import application
 
 from .config import ServiceConfig, load
-from .control_api import BaseApi, RobotLinkState, is_loopback_bind
+from .control_api import (
+    BaseApi,
+    RobotLinkState,
+    is_loopback_bind,
+    load_or_create_api_token,
+)
 from .metrics import Metrics, serve_metrics
 from .modem import ModemTransport
 from .rtcm import RtcmFrame, RtcmStreamParser
@@ -216,7 +221,13 @@ class BaseService:
         return self.message_id
 
     def _send_command(self, now: float) -> None:
-        packet = self.controller.next_packet(now)
+        # The command path must never take RTCM down with it.
+        try:
+            packet = self.controller.next_packet(now)
+        except Exception:
+            LOG.exception("command scheduling failed; continuing with RTCM")
+            self.metrics.add("command_scheduler_errors")
+            return
         if packet is None:
             return
         body, attempt = packet
@@ -891,7 +902,16 @@ def _main(role: str) -> None:
                 "api.allow_non_loopback is false",
                 config.metrics_bind,
             )
-        api = BaseApi(enabled=api_enabled, allow_any_host=config.api_allow_non_loopback)
+        token = None
+        if config.commands.enabled:
+            token = load_or_create_api_token(config.api_token_file)
+            if token is None:
+                LOG.error("robot commands refused: no usable command API token")
+        api = BaseApi(
+            enabled=api_enabled,
+            allow_any_host=config.api_allow_non_loopback,
+            token=token,
+        )
     server = serve_metrics(
         metrics, config.metrics_bind, config.metrics_port, role=config.role, api=api
     )

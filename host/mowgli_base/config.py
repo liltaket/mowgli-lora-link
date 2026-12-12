@@ -66,6 +66,8 @@ class LoraConfig:
     url: str = "http://127.0.0.1:9608"
     poll_seconds: float = 2.0
     timeout_seconds: float = 2.0
+    #: Bearer token the LoRa base service requires for robot commands.
+    token_file: str = "/var/lib/mowgli-lora/api-token"
 
 
 @dataclass(frozen=True)
@@ -280,7 +282,7 @@ def parse(data: object) -> BaseStationConfig:
     local, lan, connect = _http(_mapping(root.get("http"), "http"))
 
     lora = _mapping(root.get("lora"), "lora")
-    _unknown(lora, {"url", "poll_seconds", "timeout_seconds"}, "lora")
+    _unknown(lora, {"url", "poll_seconds", "timeout_seconds", "token_file"}, "lora")
     url = _string(lora.get("url", LoraConfig.url), "lora.url")
     if not url.startswith("http://"):
         raise ValueError("lora.url must be an http:// URL")
@@ -288,7 +290,10 @@ def parse(data: object) -> BaseStationConfig:
         url.rstrip("/"),
         _positive(lora.get("poll_seconds", 2.0), "lora.poll_seconds"),
         _positive(lora.get("timeout_seconds", 2.0), "lora.timeout_seconds"),
+        _string(lora.get("token_file", LoraConfig.token_file), "lora.token_file"),
     )
+    if not lora_cfg.token_file.startswith("/"):
+        raise ValueError("lora.token_file must be an absolute path")
 
     commands = _mapping(root.get("robot_commands"), "robot_commands")
     _unknown(commands, {"enabled"}, "robot_commands")

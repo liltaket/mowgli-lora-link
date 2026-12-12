@@ -30,7 +30,11 @@ from host.tests.test_service_integration import (
 )
 from tools.lora_usb import application
 
-HEADERS = {"Host": "127.0.0.1", "Content-Type": "application/json"}
+HEADERS = {
+    "Host": "127.0.0.1",
+    "Content-Type": "application/json",
+    "Authorization": "Bearer " + "a" * 64,
+}
 SNAPSHOT = {
     "battery_mv": 25120,
     "battery_percent": 87,
@@ -97,7 +101,7 @@ class SecureLinkHarness:
             self.base_metrics,
             controller=self.controller,
         )
-        self.api = BaseApi(monotonic=self.clock)
+        self.api = BaseApi(token=b"a" * 64, monotonic=self.clock)
         self.api.attach(self.base.status_document, self.base.link, self.controller)
         self.local = LocalControlServer(
             socket_path, self.robot_metrics, monotonic=self.clock

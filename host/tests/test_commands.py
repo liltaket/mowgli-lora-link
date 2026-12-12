@@ -137,6 +137,41 @@ class CommandFlowTest(unittest.TestCase):
         self.robot_handles(self.next_request())
         self.assertEqual([(second, "stop")], self.executor.calls)
 
+    def test_newer_request_supersedes_an_active_but_unsent_one(self):
+        # next_packet activates HOME while it still waits for a challenge; a
+        # later STOP must replace it rather than queue behind it.
+        first = self.submit("home")
+        self.assertIsNone(self.controller.next_packet(self.clock.now))
+        second = self.submit("stop")
+        self.assertEqual(("failed", "superseded"), self.state(first))
+        self.challenge()
+        self.robot_handles(self.next_request())
+        self.assertEqual([(second, "stop")], self.executor.calls)
+
+    def test_transmitted_command_is_not_superseded(self):
+        first = self.submit("home")
+        self.challenge()
+        self.next_request()
+        second = self.submit("stop")
+        self.assertEqual(("sent", None), self.state(first))
+        self.assertEqual(("pending", None), self.state(second))
+
+    def test_forged_challenge_lifetime_cannot_break_command_encoding(self):
+        # An unauthenticated challenge claiming 65.535 s and refreshed later
+        # must neither crash the scheduler nor yield an issued time the robot
+        # would never accept.
+        forged = application.Challenge(0x01020304, b"F" * 8, 0xFFFF, 0)
+        self.controller.on_challenge(forged, self.clock.now)
+        self.clock.advance(60.0)
+        self.controller.on_challenge(forged, self.clock.now)
+        self.clock.advance(6.0)
+        record_id = self.submit("stop")
+        self.assertIsNone(self.controller.next_packet(self.clock.now))
+        self.clock.advance(BaseCommandController.CHALLENGE_WAIT_S + 0.1)
+        self.controller.tick(self.clock.now)
+        self.assertEqual(("failed", "no_challenge"), self.state(record_id))
+        self.assertEqual([], self.executor.calls)
+
     # -- retries and replay ----------------------------------------------------
 
     def test_retry_is_idempotent_and_uses_a_fresh_oscore_sequence(self):

@@ -450,8 +450,13 @@ class BaseCommandController:
                 self.metrics.add("command_api_rejected_not_allowed")
                 return 400, {"error": "command_not_allowed"}
             # At most one command waits behind the active one: the newest
-            # request replaces any that has not been transmitted yet.
+            # request replaces any that has not been transmitted yet. That
+            # includes the active command while it still waits for a robot
+            # challenge, so a STOP never queues behind an unsent HOME.
             wall = self._wall()
+            active = self.records.get(self.active) if self.active else None
+            if active is not None and not active.attempts:
+                self._finalize(active, "failed", "superseded", wall)
             for superseded in self.pending:
                 self._finalize(self.records[superseded], "failed", "superseded", wall)
             self.pending.clear()
@@ -500,18 +505,23 @@ class BaseCommandController:
     # -- radio side ----------------------------------------------------------
 
     def on_challenge(self, challenge: application.Challenge, now: float) -> None:
+        # Challenges are unauthenticated. Never believe a lifetime beyond the
+        # robot's own maximum, counted from when this value was first seen, so
+        # a forged or replayed challenge cannot push ``issued_ms`` past what
+        # the robot accepts (or past the u16 field).
+        lifetime_s = RobotCommandHandler.CHALLENGE_LIFETIME_S
         with self._lock:
             if challenge.target != self.target:
                 self.target = challenge.target
                 self.challenges.clear()
-            valid_until = now + challenge.valid_for_ms / 1000
+            valid_until = now + min(challenge.valid_for_ms / 1000, lifetime_s)
             entry = self.challenges.get(challenge.value)
             if entry is None:
                 self.challenges[challenge.value] = [now, valid_until]
                 while len(self.challenges) > self.MAX_CHALLENGES:
                     self.challenges.popitem(last=False)
             else:
-                entry[1] = valid_until
+                entry[1] = min(valid_until, entry[0] + lifetime_s)
             self.robot_flags = challenge.flags
 
     def _usable_challenge(self, now: float) -> tuple[bytes, float] | None:
@@ -559,15 +569,20 @@ class BaseCommandController:
                     return None
                 value, first_seen = usable
                 issued_ms = int((now - first_seen) * 1000)
-                record.payload = application.encode_command_payload(
-                    application.CommandPayload(
-                        record.command_id,
-                        application.COMMAND_CODES[record.command],
-                        self.target,
-                        issued_ms,
-                        self.expiry_ms,
+                try:
+                    record.payload = application.encode_command_payload(
+                        application.CommandPayload(
+                            record.command_id,
+                            application.COMMAND_CODES[record.command],
+                            self.target,
+                            issued_ms,
+                            self.expiry_ms,
+                        )
                     )
-                )
+                except application.ApplicationError:
+                    self.challenges.pop(value, None)
+                    self.metrics.add("command_payload_encode_failures")
+                    return None
                 record.echo = value
                 record.first_send_at = now
                 record.final_deadline = now + self.expiry_ms / 1000 + self.ACK_GRACE_S

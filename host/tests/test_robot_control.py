@@ -280,6 +280,35 @@ class LocalControlIpcTest(unittest.TestCase):
         self.assertEqual([], self.server.take_results())
         self.assertEqual(1, self.metrics.snapshot()["control_results_unexpected"])
 
+    def test_malformed_adapter_messages_do_not_raise(self):
+        self.pump()
+        raw = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(raw.close)
+        raw.connect(str(self.path))
+        raw.sendall(
+            b'{"v":1,"type":"hello"}\n'
+            b'{"v":1,"type":"result","id":[1],"result":"applied"}\n'
+            b'{"v":1,"type":"result","id":"0123456789abcdef","result":{}}\n'
+            b'{"v":1,"type":"telemetry","data":{"battery_mv":"x"}}\n'
+        )
+        for _ in range(5):
+            self.server.poll(self.clock.now)
+        self.assertEqual([], self.server.take_results())
+
+    def test_adapter_honours_the_absolute_deadline(self):
+        # A command that sat in the socket buffer past its deadline must not
+        # execute, even though the relative deadline_ms still looks valid.
+        self.pump()
+        self.executor.delay_s = 0.0
+        self.assertTrue(
+            self.server.submit("0123456789abcdef", "stop", self.clock.now + 1.0)
+        )
+        self.server.poll(self.clock.now)
+        self.clock.advance(1.5)
+        self.pump()
+        self.assertEqual([], self.executor.calls)
+        self.assertEqual([("0123456789abcdef", "expired")], self.server.take_results())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,10 +1,17 @@
 import http.client
 import json
+import os
+import stat
+import tempfile
 import unittest
 
 from host.mowgli_lora.commands import BaseCommandController
 from host.mowgli_lora.config import ModemConfig, ServiceConfig
-from host.mowgli_lora.control_api import BaseApi, is_loopback_bind
+from host.mowgli_lora.control_api import (
+    BaseApi,
+    is_loopback_bind,
+    load_or_create_api_token,
+)
 from host.mowgli_lora.metrics import Metrics, serve_metrics
 from host.mowgli_lora.service import BaseService
 from host.tests.test_service_integration import SimulatedRadio, SimulatedTransport
@@ -22,6 +29,10 @@ TELEMETRY_KEYS = {
     "state",
     "emergency",
 }
+
+
+TOKEN = b"a" * 64
+AUTH = "Bearer " + "a" * 64
 
 
 class _UsableContext:
@@ -43,7 +54,7 @@ class ApiHttpContractTest(unittest.TestCase):
             self.transport,
             self.metrics,
         )
-        self.api = BaseApi(monotonic=lambda: self.now[0])
+        self.api = BaseApi(token=TOKEN, monotonic=lambda: self.now[0])
         self.api.attach(self.service.status_document, self.service.link, None)
         self.server = serve_metrics(
             self.metrics, "127.0.0.1", 0, role="base", api=self.api
@@ -57,7 +68,10 @@ class ApiHttpContractTest(unittest.TestCase):
         )
         try:
             default = {"Content-Type": "application/json"} if body is not None else {}
-            connection.request(method, path, body=body, headers=headers or default)
+            sent = dict(headers or default)
+            if method == "POST":
+                sent.setdefault("Authorization", AUTH)
+            connection.request(method, path, body=body, headers=sent)
             response = connection.getresponse()
             payload = response.read()
             return response.status, response.getheader("Content-Type"), payload
@@ -276,6 +290,7 @@ class ApiHttpContractTest(unittest.TestCase):
         try:
             connection.putrequest("POST", "/v1/robot/commands")
             connection.putheader("Content-Type", "application/json")
+            connection.putheader("Authorization", AUTH)
             connection.endheaders()
             response = connection.getresponse()
             self.assertEqual(411, response.status)
@@ -290,13 +305,35 @@ class ApiHttpContractTest(unittest.TestCase):
                 "POST",
                 "/v1/robot/commands",
                 body=iter([b'{"command":"stop"}']),
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "Authorization": AUTH},
                 encode_chunked=True,
             )
             response = connection.getresponse()
             self.assertEqual(400, response.status)
         finally:
             connection.close()
+        self.assertTrue(self.controller.idle)
+
+    def test_command_post_requires_the_bearer_token(self):
+        self.enable_commands()
+        for authorization in ("", "Bearer " + "b" * 64, "a" * 64, AUTH + "x"):
+            with self.subTest(authorization=authorization):
+                status, document = self.json(
+                    "POST",
+                    "/v1/robot/commands",
+                    b'{"command":"stop"}',
+                    {
+                        "Content-Type": "application/json",
+                        "Authorization": authorization,
+                    },
+                )
+                self.assertEqual((401, {"error": "unauthorized"}), (status, document))
+        self.assertTrue(self.controller.idle)
+        self.api.token = None
+        status, document = self.json(
+            "POST", "/v1/robot/commands", b'{"command":"stop"}'
+        )
+        self.assertEqual((403, {"error": "commands_disabled"}), (status, document))
         self.assertTrue(self.controller.idle)
 
     def test_foreign_host_header_is_refused(self):
@@ -346,3 +383,33 @@ class ApiBindPolicyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ApiTokenFileTest(unittest.TestCase):
+    def test_token_is_created_private_and_reused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "api-token")
+            token = load_or_create_api_token(path)
+            self.assertIsNotNone(token)
+            self.assertRegex(token.decode(), r"\A[0-9a-f]{64}\Z")
+            self.assertEqual(0o600, stat.S_IMODE(os.stat(path).st_mode))
+            self.assertEqual(token, load_or_create_api_token(path))
+
+    def test_unsafe_or_invalid_token_files_are_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "api-token")
+            with open(path, "w") as handle:
+                handle.write("a" * 64)
+            os.chmod(path, 0o644)
+            self.assertIsNone(load_or_create_api_token(path))
+            os.chmod(path, 0o600)
+            self.assertEqual(b"a" * 64, load_or_create_api_token(path))
+            with open(path, "w") as handle:
+                handle.write("short")
+            self.assertIsNone(load_or_create_api_token(path))
+            link = os.path.join(directory, "link")
+            os.symlink(path, link)
+            self.assertIsNone(load_or_create_api_token(link))
+            self.assertIsNone(
+                load_or_create_api_token(os.path.join(directory, "missing", "token"))
+            )
