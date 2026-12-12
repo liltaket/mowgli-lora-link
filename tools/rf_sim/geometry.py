@@ -10,6 +10,9 @@ base-robot ray the obstacle offers up to four parallel paths:
 * **left / right**: diffraction around the footprint's corners in the
   horizontal plane (Deygout over the corners on that side).
 
+A base inside a building (on an upper floor, say) has only the path through
+the walls.
+
 Their powers are added incoherently (``propagation.power_sum_loss_db``).
 Obstacles are combined in series by adding their losses.  Both steps are
 modelling choices, not taken from a standard: adding losses of separate
@@ -187,6 +190,16 @@ def obstruction(
             through = prop.p833_loss_db(through_len, gamma, am, terminal_inside)
         if ob.kind == "vegetation" and terminal_inside:
             total += through  # P.833 eq. (1) already includes the other paths
+            continue
+        if (
+            ob.kind == "building"
+            and h_base < ob.height_m
+            and point_in_polygon(base, ob.footprint)
+        ):
+            # An indoor base reaches no roof edge or corner without crossing
+            # a wall: only the path through the walls is left.  (A robot
+            # path that cuts a footprint keeps all paths.)
+            total += through
             continue
         paths = [over, through]
         for sign in (1, -1):

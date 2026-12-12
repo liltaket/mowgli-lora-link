@@ -37,6 +37,7 @@ from .lora_per import PerTable
 from .options import RadioOption
 from .receiver import ReceiverSetup, db_to_lin, lin_to_db, noise_dbm
 from .scenario import Scenario
+from .terrain import terrain_path
 from .traffic import (
     QUIET_S,
     ROBOT_GAP_S,
@@ -84,34 +85,112 @@ class LinkTable:
     nlos: list
 
 
+def _compass(deg: float) -> tuple[float, float]:
+    """Plan unit vector of a compass bearing (0 = +y, 90 = +x)."""
+    rad = math.radians(deg)
+    return math.sin(rad), math.cos(rad)
+
+
+def antenna_axes(scenario: Scenario, robot_xy, heading_xy) -> tuple:
+    """Base and robot antenna axes in the base-to-robot link frame."""
+    bx, by = scenario.base_xy
+    dx, dy = robot_xy[0] - bx, robot_xy[1] - by
+    d = math.hypot(dx, dy)
+    ux, uy = (dx / d, dy / d) if d > 1e-9 else (1.0, 0.0)
+
+    def link_frame(wx, wy):
+        return (wx * ux + wy * uy, -wx * uy + wy * ux, 0.0)
+
+    base = prop.VERTICAL
+    if scenario.base_antenna_axis == "horizontal":
+        base = link_frame(*_compass(scenario.base_antenna_bearing_deg))
+    robot = prop.VERTICAL
+    if scenario.robot.antenna_axis == "horizontal":
+        hx, hy = heading_xy
+        a = math.radians(scenario.robot.antenna_mount_deg)
+        # Rotate the heading clockwise by the mount angle (compass sense).
+        wx = hx * math.cos(a) + hy * math.sin(a)
+        wy = -hx * math.sin(a) + hy * math.cos(a)
+        robot = link_frame(wx, wy)
+    return base, robot
+
+
+def headings(scenario: Scenario, positions) -> list:
+    """Plan unit heading at each position: along the path, else fixed."""
+    if scenario.robot.mode != "path" or len(positions) < 2:
+        return [_compass(scenario.robot.heading_deg)] * len(positions)
+    out: list = [None] * len(positions)
+    for i in range(len(positions) - 1):
+        dx = positions[i + 1][0] - positions[i][0]
+        dy = positions[i + 1][1] - positions[i][1]
+        n = math.hypot(dx, dy)
+        if n > 1e-9:
+            out[i] = (dx / n, dy / n)
+    # Repeated points and the last point keep the heading before them.
+    last = next((h for h in out if h is not None), _compass(0.0))
+    for i, h in enumerate(out):
+        last = out[i] = h or last
+    return out
+
+
 def propagation_loss_db(
-    scenario: Scenario, option: RadioOption, robot_xy, rx_antenna, tx_antenna
+    scenario: Scenario,
+    option: RadioOption,
+    robot_xy,
+    rx_antenna,
+    tx_antenna,
+    heading_xy=(0.0, 1.0),
 ) -> tuple[float, bool]:
     env = scenario.environment
     bx, by = scenario.base_xy
     d = max(math.hypot(robot_xy[0] - bx, robot_xy[1] - by), 0.5)
     hb, hr = scenario.base_height_m, scenario.robot.antenna_height_m
     f = option.frequency_hz
+    base_axis, robot_axis = antenna_axes(scenario, robot_xy, heading_xy)
+    terrain_db = 0.0
+    if scenario.terrain is not None:
+        path = terrain_path(
+            scenario.terrain, scenario.base_xy, hb, robot_xy, hr, prop.wavelength_m(f)
+        )
+        hb, hr, terrain_db = (
+            path.base_height_m,
+            path.robot_height_m,
+            path.diffraction_db,
+        )
     if env.propagation == "two_ray":
         loss = prop.two_ray_loss_db(
-            d, hb, hr, f, env.ground.at(f), tx_antenna, rx_antenna
+            d,
+            hb,
+            hr,
+            f,
+            env.ground.at(f),
+            tx_antenna,
+            rx_antenna,
+            tx_axis=base_axis,
+            rx_axis=robot_axis,
+            xpd_db=env.xpd_db,
         )
-    elif env.propagation == "free_space":
-        loss = prop.free_space_loss_db(math.hypot(d, hb - hr), f)
     else:
-        loss = prop.log_distance_loss_db(
-            d, env.path_loss_exponent, env.loss_at_d0_db, env.d0_m
-        )
+        if env.propagation == "free_space":
+            loss = prop.free_space_loss_db(math.hypot(d, hb - hr), f)
+        else:
+            loss = prop.log_distance_loss_db(
+                d, env.path_loss_exponent, env.loss_at_d0_db, env.d0_m
+            )
+        if base_axis != prop.VERTICAL or robot_axis != prop.VERTICAL:
+            loss += prop.orientation_loss_db(
+                d, hb, hr, tx_antenna, rx_antenna, base_axis, robot_axis, env.xpd_db
+            )
     block = obstruction(
         scenario.base_xy,
-        hb,
+        scenario.base_height_m,
         robot_xy,
-        hr,
+        scenario.robot.antenna_height_m,
         scenario.obstacles,
         f,
         env.vegetation_model,
     )
-    return loss + block.excess_db + env.excess_loss_db, block.nlos
+    return loss + terrain_db + block.excess_db + env.excess_loss_db, block.nlos
 
 
 def link_table(scenario: Scenario, option: RadioOption) -> LinkTable:
@@ -122,9 +201,9 @@ def link_table(scenario: Scenario, option: RadioOption) -> LinkTable:
         positions = list(robot.points)
     bx, by = scenario.base_xy
     down, up, nlos, dist = [], [], [], []
-    for xy in positions:
+    for xy, heading in zip(positions, headings(scenario, positions), strict=True):
         loss, blocked = propagation_loss_db(
-            scenario, option, xy, option.robot_antenna, option.base_antenna
+            scenario, option, xy, option.robot_antenna, option.base_antenna, heading
         )
         eirp_base = option.base_erp_dbm + prop.DIPOLE_GAIN_DBI
         eirp_robot = option.robot_erp_dbm + prop.DIPOLE_GAIN_DBI

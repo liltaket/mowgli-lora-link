@@ -18,6 +18,14 @@ Every function returns a loss in dB (positive = weaker signal).  Sources:
   ``Am = A1 f^alpha`` (eq. (2)); single trees or hedges with both terminals
   outside use ``A = d gamma`` (section 3.1).  Weissberger's modified
   exponential decay model is offered as an alternative.
+* Antenna orientation: a linear antenna radiates a field along the part of its
+  axis perpendicular to the ray, scaled by its element pattern (half-wave
+  dipole, or the ``sin`` pattern of an electrically short dipole, Balanis,
+  *Antenna Theory*, 4th ed., sections 4.2 and 4.6).  The ground ray is split
+  into its horizontal (TE) and in-plane (TM) parts with their own Fresnel
+  coefficients.  Scattering that moves power into the other polarisation is a
+  floor ``xpd_db`` below a vertical-to-vertical link (cross-polar
+  discrimination); its value is an assumption of each scenario.
 """
 
 from __future__ import annotations
@@ -106,34 +114,50 @@ def roughness_factor(grazing_rad: float, rms_height_m: float, lam: float) -> flo
 
 @dataclass(frozen=True)
 class Antenna:
-    """Vertical antenna: peak gain and an elevation field pattern.
+    """Linear antenna: peak gain, element pattern and array size.
 
-    ``elements`` = 1 is a half-wave dipole.  More elements model a collinear
-    as an in-phase vertical array of half-wave dipoles spaced half a
-    wavelength (array factor times the dipole element pattern).  The peak gain
-    is given separately; the pattern is normalised to 1 at the horizon.  This
-    is an idealised pattern, not a measurement of any product.
+    ``elements`` = 1 is a single element.  More elements model a collinear as
+    an in-phase array of half-wave dipoles along the axis, spaced half a
+    wavelength (array factor times the element pattern).  ``element`` is
+    ``"half_wave"`` (dipole, whip with ground plane, collinear element) or
+    ``"short"`` (electrically short dipole such as a small FPC strip:
+    ``sin`` pattern, 1.76 dBi directivity).  The peak gain is given
+    separately; the pattern is normalised to 1 broadside to the axis.  This is
+    an idealised pattern, not a measurement of any product.  Mounted
+    vertically unless an axis is passed to :func:`two_ray_loss_db`.
     """
 
     gain_dbi: float = DIPOLE_GAIN_DBI
     elements: int = 1
     #: Feed cable and connector loss between radio and antenna, dB.
     cable_loss_db: float = 0.0
+    element: str = "half_wave"
 
-    def field(self, elevation_rad: float) -> float:
-        e = abs(elevation_rad)
-        ce = math.cos(e)
-        if ce < 1e-9:
+    def __post_init__(self) -> None:
+        if self.element not in ("half_wave", "short"):
+            raise ValueError(f"unknown antenna element {self.element!r}")
+
+    def field_from_axis(self, angle_rad: float) -> float:
+        """Normalised field at ``angle_rad`` from the antenna axis."""
+        s, c = math.sin(angle_rad), math.cos(angle_rad)
+        if abs(s) < 1e-9:
             return 0.0
-        element = abs(math.cos(math.pi / 2 * math.sin(e)) / ce)
+        if self.element == "short":
+            element = abs(s)
+        else:
+            element = abs(math.cos(math.pi / 2 * c) / s)
         if self.elements <= 1:
             return element
-        psi = math.pi / 2 * math.sin(e)
+        psi = math.pi / 2 * c
         denom = self.elements * math.sin(psi)
         array = (
             1.0 if abs(denom) < 1e-12 else abs(math.sin(self.elements * psi) / denom)
         )
         return element * array
+
+    def field(self, elevation_rad: float) -> float:
+        """Normalised field of the vertically mounted antenna."""
+        return self.field_from_axis(math.pi / 2 - abs(elevation_rad))
 
     def gain_toward_dbi(self, elevation_rad: float) -> float:
         f = self.field(elevation_rad)
@@ -145,9 +169,64 @@ def collinear_elements(gain_dbi: float) -> int:
     return max(1, round(10 ** ((gain_dbi - DIPOLE_GAIN_DBI) / 10)))
 
 
+Vector = tuple[float, float, float]
+
+#: Antenna axes in the link frame: x along the ground from transmitter to
+#: receiver, y horizontal across the link, z up.
+VERTICAL: Vector = (0.0, 0.0, 1.0)
+
+
+def horizontal_axis(angle_rad: float) -> Vector:
+    """Horizontal axis at ``angle_rad`` from the link direction (0 = end-on)."""
+    return (math.cos(angle_rad), math.sin(angle_rad), 0.0)
+
+
+def _dot(a, b) -> complex:
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _radiated(antenna: Antenna | None, axis: Vector, k: Vector) -> Vector:
+    """Field vector an antenna along ``axis`` radiates (or receives) along ``k``.
+
+    Its direction is the part of the axis perpendicular to the ray, its length
+    the normalised element pattern (1 for ``antenna=None``).
+    """
+    along = _dot(axis, k)
+    t = (axis[0] - along * k[0], axis[1] - along * k[1], axis[2] - along * k[2])
+    n = math.sqrt(_dot(t, t).real)
+    if n < 1e-12:
+        return (0.0, 0.0, 0.0)
+    angle = math.acos(max(-1.0, min(1.0, along.real)))
+    f = antenna.field_from_axis(angle) if antenna else 1.0
+    return (t[0] * f / n, t[1] * f / n, t[2] * f / n)
+
+
 # ---------------------------------------------------------------------------
 # Two-ray
 # ---------------------------------------------------------------------------
+
+
+def _two_ray_couplings(
+    distance_m, h_tx_m, h_rx_m, tx_antenna, rx_antenna, tx_axis, rx_axis, gammas
+) -> tuple[complex, complex]:
+    """Direct and ground-ray couplings (pattern times polarisation match)."""
+    dh = h_rx_m - h_tx_m
+    r1 = math.hypot(distance_m, dh)
+    grazing = math.atan2(h_tx_m + h_rx_m, distance_m)
+    sg, cg = math.sin(grazing), math.cos(grazing)
+    k1 = (distance_m / r1, 0.0, dh / r1)
+    direct = _dot(
+        _radiated(tx_antenna, tx_axis, k1), _radiated(rx_antenna, rx_axis, k1)
+    )
+    gamma_h, gamma_v = gammas
+    down = (cg, 0.0, -sg)  # leaving the transmitter toward the ground
+    up = (cg, 0.0, sg)  # arriving at the receiver
+    incident = _radiated(tx_antenna, tx_axis, down)
+    te = gamma_h * incident[1]  # along y, the same before and after
+    tm = gamma_v * _dot(incident, (-sg, 0.0, -cg))
+    reflected = (tm * sg, te, -tm * cg)
+    ground = _dot(reflected, _radiated(rx_antenna, rx_axis, up))
+    return direct, ground
 
 
 def two_ray_loss_db(
@@ -159,41 +238,89 @@ def two_ray_loss_db(
     tx_antenna: Antenna | None = None,
     rx_antenna: Antenna | None = None,
     reflection: complex | None = None,
+    tx_axis: Vector = VERTICAL,
+    rx_axis: Vector = VERTICAL,
+    xpd_db: float | None = None,
 ) -> float:
     """Exact flat-earth two-ray loss, relative to the antennas' peak gains.
 
     ``distance_m`` is the horizontal distance.  The two rays leave and arrive
-    at different elevation angles, so each is weighted by both normalised
-    field patterns; the peak gains are added by the caller.  ``reflection``
-    overrides the ground coefficient (``-1`` gives the textbook asymptote).
+    at different angles, so each is weighted by both antennas' patterns and
+    polarisations; the peak gains are added by the caller.  ``reflection``
+    overrides both ground coefficients (``-1`` gives the textbook asymptote).
+    ``tx_axis`` and ``rx_axis`` are unit vectors in the link frame (see
+    :data:`VERTICAL`); ``xpd_db`` adds the depolarised floor described in the
+    module notes when an antenna is not vertical.
     """
     if distance_m <= 0 or h_tx_m <= 0 or h_rx_m <= 0:
         raise ValueError("distance and heights must be positive")
     lam = wavelength_m(frequency_hz)
     k = 2 * math.pi / lam
-    dh = h_tx_m - h_rx_m
-    sh = h_tx_m + h_rx_m
-    r1 = math.hypot(distance_m, dh)
-    r2 = math.hypot(distance_m, sh)
-    grazing = math.atan2(sh, distance_m)
+    r1 = math.hypot(distance_m, h_tx_m - h_rx_m)
+    r2 = math.hypot(distance_m, h_tx_m + h_rx_m)
+    grazing = math.atan2(h_tx_m + h_rx_m, distance_m)
     if reflection is None:
         if ground is None:
             raise ValueError("ground or reflection is required")
-        gamma = reflection_coefficient_vertical(
-            grazing, ground.complex_permittivity(frequency_hz)
+        eps = ground.complex_permittivity(frequency_hz)
+        rough = roughness_factor(grazing, ground.roughness_m, lam)
+        gammas = (
+            reflection_coefficient_horizontal(grazing, eps) * rough,
+            reflection_coefficient_vertical(grazing, eps) * rough,
         )
-        gamma *= roughness_factor(grazing, ground.roughness_m, lam)
     else:
-        gamma = reflection
-    direct_el = math.atan2(dh, distance_m)
-    ft1 = tx_antenna.field(direct_el) if tx_antenna else 1.0
-    fr1 = rx_antenna.field(direct_el) if rx_antenna else 1.0
-    ft2 = tx_antenna.field(grazing) if tx_antenna else 1.0
-    fr2 = rx_antenna.field(grazing) if rx_antenna else 1.0
-    field = ft1 * fr1 * cmath.exp(-1j * k * r1) / r1
-    field += gamma * ft2 * fr2 * cmath.exp(-1j * k * r2) / r2
-    magnitude = abs(field) * lam / (4 * math.pi)
+        gammas = (reflection, reflection)
+
+    def power(tx_ax, rx_ax) -> tuple[float, complex]:
+        c1, c2 = _two_ray_couplings(
+            distance_m, h_tx_m, h_rx_m, tx_antenna, rx_antenna, tx_ax, rx_ax, gammas
+        )
+        field = c1 * cmath.exp(-1j * k * r1) / r1 + c2 * cmath.exp(-1j * k * r2) / r2
+        return abs(field) ** 2, c1
+
+    total, direct = power(tx_axis, rx_axis)
+    if xpd_db is not None and (tx_axis != VERTICAL or rx_axis != VERTICAL):
+        reference, direct_ref = power(VERTICAL, VERTICAL)
+        if abs(direct_ref) > 1e-12:
+            deficit = max(0.0, 1.0 - abs(direct) ** 2 / abs(direct_ref) ** 2)
+            total += deficit * 10 ** (-xpd_db / 10) * reference
+    magnitude = math.sqrt(total) * lam / (4 * math.pi)
     return -20 * math.log10(max(magnitude, 1e-30))
+
+
+def orientation_loss_db(
+    distance_m: float,
+    h_tx_m: float,
+    h_rx_m: float,
+    tx_antenna: Antenna | None,
+    rx_antenna: Antenna | None,
+    tx_axis: Vector,
+    rx_axis: Vector,
+    xpd_db: float,
+) -> float:
+    """Direct-ray loss of an orientation against both antennas vertical.
+
+    For propagation models without a ground ray (free space, log-distance).
+    """
+    no_ground = (0.0, 0.0)
+    c, _ = _two_ray_couplings(
+        distance_m, h_tx_m, h_rx_m, tx_antenna, rx_antenna, tx_axis, rx_axis, no_ground
+    )
+    ref, _ = _two_ray_couplings(
+        distance_m,
+        h_tx_m,
+        h_rx_m,
+        tx_antenna,
+        rx_antenna,
+        VERTICAL,
+        VERTICAL,
+        no_ground,
+    )
+    if abs(ref) < 1e-12:
+        return 0.0
+    match = abs(c) ** 2 / abs(ref) ** 2
+    floor = max(0.0, 1.0 - match) * 10 ** (-xpd_db / 10)
+    return -10 * math.log10(max(match + floor, 1e-30))
 
 
 def two_ray_asymptote_db(distance_m: float, h_tx_m: float, h_rx_m: float) -> float:

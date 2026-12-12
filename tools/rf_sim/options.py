@@ -108,6 +108,20 @@ def _dipole(cable_db: float = 0.0) -> Antenna:
 _COLLINEAR = Antenna(
     COLLINEAR_DBI, collinear_elements(COLLINEAR_DBI), COLLINEAR_CABLE_DB
 )
+#: Antennas a scenario can name (``base_antenna: kit_fpc``).  Gains are
+#: manufacturer figures or idealised; none was measured here.
+ANTENNAS: dict[str, Antenna] = {
+    "dipole": Antenna(DIPOLE_GAIN_DBI, 1, 0.0),
+    # Seeed XIAO ESP32S3 & Wio-SX1262 kit: FPC strip 40 x 7 x 1 mm on a 50 mm
+    # U.FL lead, "max gain 0.04 dBi" (Seeed wiki).  A tenth of a wavelength
+    # long, so modelled as a short dipole.
+    "kit_fpc": Antenna(0.04, 1, 0.0, "short"),
+    # Seeed 113070002 rod, "868-915 MHz 2 dBi", 195 mm, on the 120 mm
+    # SMA-to-U.FL cable 321990397 (cable and connectors assumed 0.3 dB).
+    "rod_2dbi": Antenna(2.0, 1, 0.3),
+    "collinear": _COLLINEAR,
+}
+
 _P_ERP = mw_to_dbm(5)
 _O_DIPOLE_ERP = mw_to_dbm(141)
 #: +22 dBm conducted - 1 dB cable + 5.9 dBd = 26.9 dBm (490 mW), within 500 mW.
@@ -175,9 +189,11 @@ OVERRIDABLE = {
     "bandwidth_hz": float,
     "coding_rate": int,
     "base_erp_dbm": float,
+    "base_antenna": str,
     "base_antenna_gain_dbi": float,
     "base_cable_loss_db": float,
     "robot_erp_dbm": float,
+    "robot_antenna": str,
     "robot_antenna_gain_dbi": float,
     "robot_cable_loss_db": float,
     "governor_target": float,
@@ -197,8 +213,17 @@ def derive(base: RadioOption, overrides: dict) -> RadioOption:
         )
 
     def antenna(old: Antenna, prefix: str) -> Antenna:
+        preset = overrides.get(f"{prefix}_antenna")
+        if preset is not None:
+            if preset not in ANTENNAS:
+                raise ValueError(
+                    f"unknown {prefix}_antenna {preset!r}; choose {sorted(ANTENNAS)}"
+                )
+            old = ANTENNAS[preset]
         gain = overrides.get(f"{prefix}_antenna_gain_dbi", old.gain_dbi)
         cable = overrides.get(f"{prefix}_cable_loss_db", old.cable_loss_db)
+        if old.element == "short":
+            return Antenna(gain, 1, cable, "short")
         return Antenna(gain, collinear_elements(gain), cable)
 
     simple = {

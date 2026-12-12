@@ -9,7 +9,7 @@ schema.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -18,6 +18,7 @@ from . import propagation as prop
 from .geometry import Obstacle
 from .options import OPTIONS, OVERRIDABLE, RadioOption, derive
 from .receiver import MAN_MADE_NOISE, RECEIVERS, Interference, ReceiverSetup
+from .terrain import Terrain
 
 
 class ScenarioError(ValueError):
@@ -56,6 +57,9 @@ class Environment:
     vegetation_model: str = "p833"
     #: Fixed excess loss on every path (grass, mower body, mismatch), dB.
     excess_loss_db: float = 0.0
+    #: Cross-polar discrimination: depolarised power reaching a mismatched
+    #: or end-on antenna, dB below a vertical-to-vertical link.
+    xpd_db: float = 10.0
     man_made_noise: str | None = None
     external_noise_fa_db: float | None = None
     robot_interference: Interference = field(default_factory=Interference)
@@ -77,6 +81,13 @@ class Robot:
     mode: str  # "path" (moving) or "points" (stationary dwell at each point)
     points: tuple[tuple[float, float], ...]
     speed_m_s: float = 0.4
+    #: "vertical" or "horizontal".
+    antenna_axis: str = "vertical"
+    #: Horizontal antenna: angle between its axis and the heading, degrees.
+    antenna_mount_deg: float = 0.0
+    #: Heading at stationary points (compass degrees: 0 = +y, 90 = +x).  A
+    #: moving robot heads along its path.
+    heading_deg: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -103,6 +114,11 @@ class Scenario:
     receivers: tuple[ReceiverSetup, ...]
     simulation: Simulation
     source: str = "<scenario>"
+    #: "vertical" or "horizontal".
+    base_antenna_axis: str = "vertical"
+    #: Horizontal base antenna: compass bearing of its axis, degrees.
+    base_antenna_bearing_deg: float = 0.0
+    terrain: Terrain | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -167,6 +183,14 @@ class _Node:
         if maximum is not None and value > maximum:
             self.fail(f"must be <= {maximum:g}, got {value:g}", key)
         return value
+
+    def number_value(self) -> float:
+        value = self.data
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            self.fail(f"must be a number, got {value!r}")
+        if not math.isfinite(float(value)):
+            self.fail("must be finite")
+        return float(value)
 
     def optional_number(self, key, **kw):
         if not self.has(key) or self.data[key] is None:
@@ -238,6 +262,7 @@ def _environment(node: _Node) -> Environment:
             "fading",
             "vegetation_model",
             "excess_loss_db",
+            "xpd_db",
             "noise",
             "interference",
         }
@@ -292,6 +317,8 @@ def _environment(node: _Node) -> Environment:
         )
     if node.has("excess_loss_db"):
         kw["excess_loss_db"] = node.number("excess_loss_db", minimum=0)
+    if node.has("xpd_db"):
+        kw["xpd_db"] = node.number("xpd_db", minimum=0)
     if node.has("noise"):
         n = node.child("noise").mapping({"man_made", "fa_db"})
         if n.has("man_made") and n.data["man_made"] not in (None, "none"):
@@ -357,9 +384,38 @@ def _stripes(node: _Node) -> tuple[tuple[float, float], ...]:
     return tuple(pts)
 
 
+AXES = ("vertical", "horizontal")
+
+
 def _robot(node: _Node, base_xy) -> Robot:
+    robot = _robot_layout(node, base_xy)
+    axis = node.text("antenna_axis", "vertical", choices=AXES)
+    if axis == "vertical" and node.has("antenna_mount_deg"):
+        node.fail("applies only to a horizontal antenna", "antenna_mount_deg")
+    if robot.mode == "path" and node.has("heading_deg"):
+        node.fail("applies only to stationary layouts", "heading_deg")
+    return replace(
+        robot,
+        antenna_axis=axis,
+        antenna_mount_deg=node.number("antenna_mount_deg", 0.0),
+        heading_deg=node.number("heading_deg", 0.0),
+    )
+
+
+def _robot_layout(node: _Node, base_xy) -> Robot:
     node.mapping(
-        {"antenna_height_m", "speed_m_s", "path", "stripes", "points", "grid", "radial"}
+        {
+            "antenna_height_m",
+            "antenna_axis",
+            "antenna_mount_deg",
+            "heading_deg",
+            "speed_m_s",
+            "path",
+            "stripes",
+            "points",
+            "grid",
+            "radial",
+        }
     )
     height = node.number("antenna_height_m", positive=True)
     layouts = [
@@ -479,7 +535,20 @@ def _simulation(node: _Node) -> Simulation:
     )
 
 
+def _terrain(node: _Node) -> Terrain:
+    node.mapping({"origin_m", "step_m", "heights_m"})
+    x0, y0 = node.child("origin_m").point()
+    rows = []
+    for row in node.child("heights_m").items():
+        rows.append(tuple(row.child(i).number_value() for i in range(len(row.items()))))
+    try:
+        return Terrain(x0, y0, node.number("step_m", positive=True), tuple(rows))
+    except ValueError as exc:
+        node.fail(str(exc))
+
+
 TOP_KEYS = {
+    "terrain",
     "name",
     "description",
     "base",
@@ -494,9 +563,14 @@ TOP_KEYS = {
 
 def parse_scenario(data, source: str = "<scenario>") -> Scenario:
     root = _Node(data, "", source).mapping(TOP_KEYS)
-    base = root.child("base").mapping({"position_m", "antenna_height_m"})
+    base = root.child("base").mapping(
+        {"position_m", "antenna_height_m", "antenna_axis", "antenna_bearing_deg"}
+    )
     base_xy = base.child("position_m").point()
     base_h = base.number("antenna_height_m", positive=True)
+    base_axis = base.text("antenna_axis", "vertical", choices=AXES)
+    if base_axis == "vertical" and base.has("antenna_bearing_deg"):
+        base.fail("applies only to a horizontal antenna", "antenna_bearing_deg")
     robot = _robot(root.child("robot"), base_xy)
     env = (
         _environment(root.child("environment"))
@@ -538,6 +612,9 @@ def parse_scenario(data, source: str = "<scenario>") -> Scenario:
         receivers,
         sim,
         source,
+        base_axis,
+        base.number("antenna_bearing_deg", 0.0),
+        _terrain(root.child("terrain")) if root.has("terrain") else None,
     )
 
 
