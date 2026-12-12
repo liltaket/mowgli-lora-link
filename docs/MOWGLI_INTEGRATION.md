@@ -34,25 +34,30 @@ non-ROS verification tools do not require a ROS installation.
 
 ## Typed telemetry sources
 
-The eventual robot telemetry adapter should subscribe to typed state rather
-than parse logs:
+With `--control-socket`, the `mowgli-lora-mowgli-rtcm` adapter also
+subscribes to typed state (best-effort, volatile, depth 5, compatible with any
+publisher) and forwards the latest values to the robot service, which sends
+[telemetry v2](lora/APPLICATION_PROTOCOL.md#telemetry-v2-body):
 
-| Data | Topic and type | Source field |
+| Telemetry v2 field | Topic and type | Source field |
 | --- | --- | --- |
-| Battery voltage | `/hardware_bridge/power`, `mowgli_interfaces/Power` | `v_battery` |
-| Battery percent | `/battery_state`, `sensor_msgs/BatteryState` | `percentage` |
-| Latitude/longitude | `/gps/fix`, `sensor_msgs/NavSatFix` | `latitude`, `longitude` |
-| Speed | `/wheel_odom`, `nav_msgs/Odometry` | `twist.twist.linear.x` |
-| Fix, satellites, correction age | `/gps/status`, `mowgli_interfaces/GnssStatus` | typed fields |
-| Emergency state | `/hardware_bridge/emergency`, `mowgli_interfaces/Emergency` | typed fields |
-| Blade state | `/hardware_bridge/status`, `mowgli_interfaces/Status` | typed fields |
-| Localization mode | `/mowgli/localization/mode_id`, `std_msgs/Int32` | `data` |
+| `battery_mv` | `/hardware_bridge/power`, `mowgli_interfaces/Power` | `v_battery` |
+| `battery_percent` | `/behavior_tree_node/high_level_status`, `mowgli_interfaces/HighLevelStatus` | `battery_percent` |
+| `latitude`, `longitude` | `/gps/fix`, `sensor_msgs/NavSatFix` | unknown when `status.status < 0` |
+| `speed_mm_s` | `/wheel_odom`, `nav_msgs/Odometry` | `twist.twist.linear.x` |
+| `fix_type`, `satellites`, `rtcm_age_ms` | `/gps/status`, `mowgli_interfaces/GnssStatus` | `fix_type`, `satellites_used`, `correction_age_s` |
+| `high_level_state`, `state_name` | `/behavior_tree_node/high_level_status` | `state`, `state_name` |
+| `emergency` | `/hardware_bridge/emergency`, `mowgli_interfaces/Emergency` | `active_emergency` or `latched_emergency`; falls back to `HighLevelStatus.emergency` |
 
-`GnssStatus` capability/value flags are authoritative. Satellite count and
-correction age are unknown unless their respective value bits are present.
-The current compact LoRa telemetry frame has no defined fields for emergency,
-blade, or localization state. They remain local metrics until a versioned
-protocol extension is reviewed; undefined bits must not be repurposed.
+`/battery_state.percentage` is not used: the hardware bridge fills it from
+`battery_percentage_from_firmware()`, which returns NaN at the checked
+revision. `GnssStatus` value flags are authoritative: satellite count and
+correction age are unknown unless their value bits (`128`, `4096`) are set.
+A source older than 5 s is reported as unknown. Blade and localization state
+are not part of telemetry v2.
+
+Telemetry is unauthenticated radio data (it includes the robot position). It
+is for display only and must not drive automation or safety decisions.
 
 ## Control boundary
 
@@ -63,15 +68,39 @@ Current high-level behavior requests use
 - `COMMAND_STOP=8` stops motion and blade and remains in place. Current PAUSE
   has the same behavior-level semantics.
 - `COMMAND_HOME=2` is a distinct request that sends the mower to dock.
+- `COMMAND_START=1` starts or resumes mowing.
 
 The firmware emergency latch is a separate local safety interface and is not
 a radio-control target. Never map LoRa directly to `/cmd_vel`, PWM, wheel
 motors, the blade motor, or `/hardware_bridge/emergency_stop`.
 
-The current radio application protocol is unauthenticated and lacks replay
-protection. Consequently all real control integration remains disabled by
-default. RTCM-only lab operation may proceed with an explicit warning, but a
-mock `STOP_REQUEST` must not be represented as a safety-rated emergency stop.
+Authenticated commands are implemented and off by default. When enabled:
+
+1. The base accepts `stop`, `home` or `start` on its loopback HTTP API and
+   sends an OSCORE-protected request bound to the robot's current challenge
+   and process target.
+2. The robot service verifies OSCORE, replay state, the persisted peer
+   sequence high-water mark, target, challenge freshness, expiry (at most
+   5 s) and its own allowlist (`commands.allow`, default `[stop, home]`;
+   `start` must be added explicitly). Any failure stops before a side effect.
+3. The verified logical command crosses a `0600` Unix socket, checked with
+   `SO_PEERCRED`, to the adapter process, which calls only
+   `HighLevelControl` with 8, 2 or 1 and a 1 s timeout.
+4. The authenticated ACK reports `applied` only after the service returned
+   `success=true`; a timeout or a lost adapter reports
+   `failed_service_call`, meaning "not confirmed", not "not executed".
+
+The executor and the telemetry collector live in the adapter because it is
+the one optional process that already has the ROS and MowgliNext environment.
+The robot service stays ROS-free and keeps delivering RTCM when the adapter,
+ROS or the message packages are missing; commands then return
+`failed_service_call`. No code path sends `COMMAND_RESET_EMERGENCY` (254),
+`COMMAND_DELETE_MAPS` (255), `COMMAND_MANUAL_MOW` (7), `COMMAND_GOTO` (9) or
+the recording commands.
+
+STOP is a behaviour request delivered over a lossy radio link. It is not a
+safety-rated emergency stop, and local robot safety stays authoritative.
+MowgliNext's own handler refuses everything except STOP while in maintenance.
 
 ## Current source evidence
 
@@ -85,7 +114,12 @@ The integration contract was checked against these MowgliNext paths:
 - `ros2/src/mowgli_behavior/trees/main_tree.xml`
 - `ros2/src/mowgli_bringup/launch/mowgli.launch.py`
 
-The current software contract was checked against MowgliNext
+The control and telemetry interfaces (`HighLevelControl.srv`,
+`HighLevelStatus.msg`, `GnssStatus.msg`, `Emergency.msg`, `Power.msg`,
+`behavior_tree_node.cpp`, `hardware_bridge_node.cpp`) were checked against
+MowgliNext `888cd0ba5`.
+
+The RTCM contract was checked against MowgliNext
 `b5e46ed4917c8f11cd71a2b6bc4b63cec19ffd98` and Universal GNSS
 `d02e23f17d34e58f75f4c7a7f72f8d34ea766bfa`. The earlier `3495ffb9...`
 baseline used another message package and internal topic. Re-check these
@@ -103,3 +137,8 @@ this import/topic correction.
 Publishing a valid `RtcmFrame` proves only the software ingress. Final HIL
 must also show Universal GNSS forwarding diagnostics, bytes reaching the
 configured receiver transport, and the receiver actually using corrections.
+
+The command and telemetry path is tested only with fake executors, fake ROS
+nodes and a simulated radio. It has not run against a real robot; behaviour
+of `HighLevelControl` on a mower, adapter QoS against live publishers, and
+command latency over the air remain to be shown.

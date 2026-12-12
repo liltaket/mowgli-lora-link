@@ -4,8 +4,9 @@ This package bridges validated RTCM3 bytes through the existing USB/LoRa
 modem. It has two roles, selected only by configuration: `base` reads an RTCM3
 byte stream and transmits application fragments; `robot` validates/reassembles
 them and publishes complete frames to a TCP server. An optional ROS 2 adapter
-publishes that TCP stream to MowgliNext's verified Universal GNSS ingress. It
-does not implement remote mower control or a safety stop.
+publishes that TCP stream to MowgliNext's verified Universal GNSS ingress.
+Optional [authenticated high-level commands and telemetry](#authenticated-high-level-commands-and-telemetry)
+are off by default. Nothing here is a safety stop.
 
 Install on each Pi into an isolated environment:
 
@@ -244,10 +245,166 @@ Set `logging.level` in the configuration to a standard Python level such as
 `INFO` or `DEBUG`. View service logs via `journalctl -u mowgli-lora-base -f` or
 `journalctl -u mowgli-lora-robot -f`.
 
+## Authenticated high-level commands and telemetry
+
+Off by default. When enabled, the base accepts `stop`, `home` and (only if
+allowed on both sides) `start` on its loopback HTTP API and sends them to the
+robot protected with OSCORE (RFC 8613). The robot executes only commands that
+pass authentication, replay, freshness, target, expiry and allowlist checks,
+and only through MowgliNext's `HighLevelControl` service. STOP is a behaviour
+request over a lossy radio link, not an emergency stop; local robot safety
+remains authoritative. The protocol is described in
+[`APPLICATION_PROTOCOL.md`](../docs/lora/APPLICATION_PROTOCOL.md#authenticated-commands)
+and the integration in
+[`MOWGLI_INTEGRATION.md`](../docs/MOWGLI_INTEGRATION.md#control-boundary).
+
+### Enable
+
+Install the pinned optional dependencies on both Pis (before the `chown`
+step above). RTCM-only installs do not need them:
+
+```bash
+/opt/mowgli-lora-link/.venv/bin/pip install '.[secure]'
+```
+
+Pair once, on the base, as the service user. This writes two context
+directories (`0700`, files `0600`) with a new random 256-bit master secret,
+an 8-byte salt and distinct sender IDs. The secret is never printed, and an
+existing directory is replaced only with `--rotate`:
+
+```bash
+sudo install -d -o mowgli -g mowgli -m 0700 /var/lib/mowgli-lora
+sudo -u mowgli /opt/mowgli-lora-link/.venv/bin/mowgli-lora-pair \
+  --base-dir /var/lib/mowgli-lora/oscore \
+  --robot-dir /var/lib/mowgli-lora/robot-export
+```
+
+Copy the robot context over SSH without it touching a terminal or another
+disk, then delete the local copy:
+
+```bash
+ssh robot 'sudo install -d -o mowgli -g mowgli -m 0700 /var/lib/mowgli-lora /var/lib/mowgli-lora/oscore'
+for f in settings.json secret.json; do
+  sudo cat "/var/lib/mowgli-lora/robot-export/$f" | ssh robot \
+    "sudo install -o mowgli -g mowgli -m 0600 /dev/stdin /var/lib/mowgli-lora/oscore/$f"
+done
+sudo rm -r /var/lib/mowgli-lora/robot-export
+```
+
+Never restore, clone or copy a context that has been used: sequence numbers
+would repeat under the same key. To replace a key, run `mowgli-lora-pair
+--rotate` with both paths, copy the new robot context and restart both
+services. There is no default key and no radio path that resets keys.
+
+Then set, on the base and robot respectively:
+
+```yaml
+# base.yaml
+commands:
+  enabled: true
+  context_dir: /var/lib/mowgli-lora/oscore
+  allow: [stop, home]
+  expiry_ms: 4000
+```
+
+```yaml
+# robot.yaml
+commands:
+  enabled: true
+  context_dir: /var/lib/mowgli-lora/oscore
+  allow: [stop, home]        # add start only deliberately
+telemetry:
+  enabled: true
+  interval_s: 2.0
+```
+
+and in `/etc/mowgli-lora/mowgli-ros.env` on the robot:
+
+```bash
+CONTROL_SOCKET=/run/mowgli-lora-robot/control.sock
+```
+
+The robot service creates that `0600` socket and accepts only the same user
+(or root). The ROS adapter connects to it, collects telemetry and executes
+verified commands; without the adapter, RTCM is unaffected and commands
+return `failed_service_call`. The units provide `/var/lib/mowgli-lora`
+(`StateDirectory`, `0700`) and `/run/mowgli-lora-robot`. Any context problem
+(missing or group-readable files, wrong role, unwritable directory, failed
+sequence-number write) disables commands with an error in the journal and
+`mowgli_lora_command_context_loaded 0`; a storage failure at runtime latches
+commands off until restart.
+
+### Local API
+
+The API shares the base metrics server and is served only when
+`metrics.bind` is a loopback address, unless `api.allow_non_loopback: true`
+(there is no other authentication, so that exposes robot commands to the
+network). Requests must use a loopback `Host` header, and POST bodies must
+be `application/json`, at most 1,024 bytes. Unknown values are `null`.
+
+| Request | Response |
+| --- | --- |
+| `GET /v1/status` | `200 {"modem": {"connected", "radio_ready", "profile_id", "profile_name"}, "rtcm": {"source_connected", "frames_sent", "bytes_per_s", "last_frame_age_s"}, "robot_link": {"last_rx_age_s", "rssi_dbm", "snr_db"}}` |
+| `GET /v1/robot/telemetry` | `200 {"available", "age_s", "telemetry": {"battery_mv", "battery_percent", "latitude", "longitude", "speed_m_s", "fix_type", "satellites", "rtcm_age_ms", "state", "emergency"}}` |
+| `POST /v1/robot/commands` `{"command": "stop"}` | `202 {"id", "command", "state": "pending"}` |
+| `GET /v1/robot/commands/<id>` | `200 {"id", "command", "state", "result", "created_at", "updated_at"}` |
+
+`bytes_per_s` is the RTCM application bytes handed to the modem over the last
+second; `frames_sent` counts RTCM frames whose last fragment the modem
+reported sent. `fix_type` is one of `no_fix`, `gps_fix`, `rtk_float`,
+`rtk_fixed`, `dead_reckoning`, `2d_fix`, `3d_fix`, `dgps`; `state` is the
+MowgliNext state name; `age_s` is the sample age including radio delay.
+`created_at` and `updated_at` are Unix times. Telemetry is kept for 60 s.
+
+Command states: `pending` (queued or waiting for a robot challenge), `sent`
+(at least one attempt handed to the modem), `acked` (result `applied`),
+`rejected` (authenticated ACK with any other result), `expired` (no ACK
+before the deadline plus 2 s: the outcome is unknown, the robot may have
+acted), and `failed` (nothing was transmitted; result `no_challenge`,
+`send_failed`, `context_unavailable` or `superseded`). A late authenticated
+ACK still moves an `expired` command to `acked` or `rejected`.
+
+Errors are `{"error": ...}`: `403 commands_disabled` (commands off or no
+usable context; nothing is transmitted), `400 command_not_allowed`,
+`400 invalid_request` (not exactly `{"command": <string>}`, or a chunked
+body), `411 length_required`, `413 request_too_large`,
+`415 unsupported_media_type`, `403 forbidden_host`, `403 api_loopback_only`,
+`404 not_found`, `405 method_not_allowed`, `503 starting`. At most one
+command waits behind the active one (a newer request replaces it) and the
+last 64 finished commands are kept.
+
+### Test
+
+Without hardware or ROS, the unit tests cover wrong keys, tampering, replay
+(also across a robot restart), expiry, stale challenges, sequence-number
+persistence, read-only storage, allowlists, idempotent retries, ACK binding,
+the HTTP contract, the uplink window and a simulated end-to-end link:
+
+```bash
+python -m unittest discover -v
+python -m host.mowgli_lora.uplink_sim --epochs 3600
+```
+
+On paired hardware, with RTCM flowing:
+
+```bash
+curl -s http://127.0.0.1:9608/v1/status
+curl -s http://127.0.0.1:9608/v1/robot/telemetry
+curl -s -H 'Content-Type: application/json' -d '{"command":"stop"}' \
+  http://127.0.0.1:9608/v1/robot/commands
+curl -s http://127.0.0.1:9608/v1/robot/commands/<id>
+```
+
+Robot metrics such as `mowgli_lora_command_requests_auth_failed`,
+`..._replayed`, `..._freshness_unproven`, `..._counter_rollback` and
+`mowgli_lora_command_result_<result>` show why a command was or was not
+executed.
+
 ## Safety and current limit
 
-The modem protocol remains unauthenticated. This package only carries RTCM3;
-it intentionally does not turn the prototype STOP message into mower control.
+The modem protocol and RTCM, telemetry and challenge frames are
+unauthenticated. Only OSCORE-protected commands, when enabled, reach mower
+behaviour; the prototype STOP message is never mapped to mower control.
 The nominal-rate failure is now traced to one stale synchronous correlation
 plus offered load above the current packet transaction capacity. The new
 service uses asynchronous RX and a strict one-command USB window. A bounded

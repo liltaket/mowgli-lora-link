@@ -11,14 +11,18 @@ base host -> USB -> ESP32-S3/SX1262 )) LoRa (( SX1262/ESP32-S3 -> USB -> robot h
 The repository contains the radio modem, its binary USB contract, mock hosts,
 a versioned application protocol, and reusable Linux/Raspberry Pi services for
 validated RTCM3 ingress and output. An optional ROS 2 bridge publishes the
-robot-side stream to MowgliNext's Universal GNSS ingress. No real mower control
-is enabled.
+robot-side stream to MowgliNext's Universal GNSS ingress. Optional
+authenticated high-level commands and robot telemetry are off by default.
 
 > [!WARNING]
-> This is prototype communication software. It is unauthenticated, has no
-> replay protection, and is not a safety system. `STOP_REQUEST` is a mock
-> high-priority software request, not a safety-rated emergency stop. Never use
-> this repository to bypass local mower safety, motor, or blade controls.
+> This is prototype communication software and not a safety system.
+> Remote commands are **off by default**. When enabled, they are
+> authenticated and replay-protected with OSCORE (RFC 8613) and limited to the
+> high-level MowgliNext requests `stop`, `home` and, only if explicitly
+> allowed, `start`. **STOP is not an emergency stop**: it is a behaviour
+> request over a lossy radio link and may arrive late or not at all. RTCM,
+> telemetry and the mock `STOP_REQUEST` are unauthenticated. Never use this
+> repository to bypass local mower safety, motor, or blade controls.
 
 ## Hardware
 

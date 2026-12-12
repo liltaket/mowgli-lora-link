@@ -1,41 +1,85 @@
 # Security and EU868 design boundary
 
-Status: design review only. No authenticated command path is implemented yet,
-and no radio measurement has been made for the band-P firmware profiles.
+Status: authenticated high-level commands are implemented in host software
+and off by default. They have been tested without hardware or ROS only. The
+firmware now builds only band-P profiles, but no radio measurement has been
+made for them and no compliance is claimed.
 
 ## Command security decision
 
 CRC, LoRa's private sync word, sessions, sequence numbers, and mock STOP
 idempotency do not authenticate a peer. Real mower commands therefore remain
-disabled by default.
+disabled by default, and no radio request maps to Mowgli behaviour without
+OSCORE authentication and replay protection.
 
-The proposed host-to-host command protection is OSCORE using an established
-implementation, not custom cryptography:
+### Implemented
 
-- one random 256-bit master secret per paired base and robot;
-- distinct fixed sender IDs;
-- HKDF-SHA-256;
-- AES-CCM-16-128-128 with a 128-bit authentication tag;
-- monotonically increasing OSCORE sender sequence numbers with atomically
-  reserved persistent counter blocks;
-- standard replay-window handling and OSCORE Echo-based synchronization after
-  loss of receiver state;
-- an authenticated current robot boot/session target plus a short-lived
-  receiver challenge for command freshness;
-- authenticated ACKs bound to the exact request;
-- local provisioning with `0600` key material, explicit context rotation, and
-  no shared factory or repository keys.
+Host-to-host command protection is OSCORE (RFC 8613) using aiocoap's OSCORE
+module, not custom cryptography. Only its message and OSCORE layers are used;
+it opens no sockets. The implementation reproduces the RFC 8613 Appendix C.4
+request vector in the test suite.
 
-Logical command IDs remain separate from cryptographic packet sequence
-numbers. On missing keys, tag failure, replay, stale challenge, wrong target,
-counter rollback, or storage failure, command handling fails closed before any
-side effect. There is no radio reset-to-default-key path.
+- One random 256-bit master secret and 64-bit salt per paired base and robot,
+  generated locally by `mowgli-lora-pair` into `0700` directories with `0600`
+  files. The secret is never printed. There are no factory, default or
+  repository keys and no radio reset-to-default-key path.
+- Distinct fixed 1-byte sender IDs (base `01`, robot `02`), HKDF-SHA-256 and
+  AES-CCM-16-128-128 with a 128-bit tag.
+- Persistent sender sequence numbers: aiocoap reserves blocks on disk before
+  use (fsync, atomic rename). A failed write would let the library continue
+  with unpersisted numbers, so the wrapper latches the context unusable until
+  restart. Exhaustion also latches.
+- Standard replay window. After an unclean robot restart the window is
+  unknown, and aiocoap accepts only a request whose protected Echo option
+  (RFC 9175) equals the robot's current challenge.
+- Freshness: a rotated, short-lived robot challenge (8 random bytes, rotated
+  every 10 s, accepted for at most 20 s and only after the robot sent it)
+  carried in the protected Echo option, plus a random per-process robot
+  target inside the protected payload. Expiry is at most 5 s, anchored to the
+  robot clock at the challenge's first transmission.
+- The robot persists the highest accepted peer sequence number before any
+  side effect and drops anything at or below it (counter rollback, for
+  example a restored base backup).
+- Logical command IDs are separate from OSCORE sequence numbers. Retries reuse
+  the command ID with a new OSCORE sequence number and are answered from a
+  cache, never executed twice.
+- Authenticated ACKs are protected with the request's nonce and therefore
+  verify only against that exact request. They carry `applied`,
+  `rejected_not_allowed`, `expired`, `stale`, `wrong_target`,
+  `failed_service_call` or `busy`.
+- Fail closed before any side effect on missing or malformed keys, wrong
+  ownership or permissions, tag failure, replay, unproven freshness, stale
+  challenge, wrong target, expiry, counter rollback, or storage failure.
+  Unauthenticated failures are dropped without a response.
+- A robot allowlist (default `stop`, `home`; `start` opt-in) and an executor
+  that calls only `HighLevelControl` with 8, 2 or 1. Nothing maps to
+  `/cmd_vel`, PWM, motors, blade, joystick or
+  `/hardware_bridge/emergency_stop`.
+- The base API listens on loopback only unless explicitly configured, checks
+  the `Host` header and requires `application/json`, so a web page in a local
+  browser cannot submit commands. The robot's local control socket is `0600`
+  and checks the peer UID.
 
-OSCORE adds bytes and changes the usable application payload. Fragmentation,
-airtime, timeout, restart, power-loss, replay, delayed-command, wrong-key, and
-old-context tests must pass before enabling even an allowlisted high-level
-command. RTCM-only lab testing may temporarily use unauthenticated protocol v1
-with explicit warnings.
+### Not protected or still design
+
+- RTCM, telemetry v2 and the challenge frame are unauthenticated and
+  unencrypted. Telemetry discloses the robot position and state to any
+  receiver in range and can be forged; use it for display only. A forged
+  challenge cannot cause execution (the robot rejects a foreign target or
+  value with an authenticated `wrong_target` or `stale`), but it can make
+  commands fail.
+- Anyone who can reach the base API can send allowed commands. Exposing it
+  beyond loopback (`api.allow_non_loopback`) needs an authenticating proxy.
+- A jammer can always block commands and ACKs. A command whose ACK is lost is
+  reported `expired`, meaning unknown outcome.
+- STOP is not a safety-rated emergency stop and does not replace local mower
+  safety.
+- Hardware evidence for timeouts, restarts, power loss and range with the
+  security overhead is still missing.
+
+Measured overhead: a protected request is 57-61 bytes and a response 36 bytes
+of the 180-byte application body; see
+[APPLICATION_PROTOCOL.md](lora/APPLICATION_PROTOCOL.md#authenticated-commands).
 
 Primary standards:
 
