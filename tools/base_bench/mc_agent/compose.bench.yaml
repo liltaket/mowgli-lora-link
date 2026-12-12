@@ -1,0 +1,60 @@
+# Local Mowgli Connect benchmark: the real agent image in front of a base app,
+# a fake relay and a scripted browser, all on an internal network with no
+# route out. Nothing is paired with the real relay and cloudflared never
+# starts (the fake relay returns no tunnel token). See ../README.md.
+name: mc-bench
+
+networks:
+  bench:
+    internal: true
+
+volumes:
+  agent-data:
+
+x-python: &python
+  image: python:3.11-slim
+  working_dir: /src
+  volumes: ["../../..:/src:ro"]
+  environment:
+    PYTHONDONTWRITEBYTECODE: "1"
+    RELAY_ORIGIN: http://relay:8080
+  networks: [bench]
+
+services:
+  relay:
+    <<: *python
+    command: ["python", "-m", "tools.base_bench.mc_agent.fake_relay"]
+
+  upstream:
+    <<: *python
+    command:
+      - sh
+      - -c
+      - >-
+        ${UPSTREAM_CMD:-python -m tools.base_bench.rtcm_source --scenario live
+        --tcp-listen 127.0.0.1:2102 2>/dev/null &
+        python -m tools.base_bench.app_proto --source 127.0.0.1:2102
+        --http-bind 0.0.0.0 --http-port 8080}
+
+  agent:
+    image: ${MC_IMAGE:-ghcr.io/liltaket/mowgli-connect-agent:latest}
+    environment:
+      MC_RELAY_URL: http://relay:8080
+      MC_INSECURE_RELAY: "true"
+      MC_PROFILE: generic
+      MC_UPSTREAM: http://upstream:8080
+      MC_LISTEN: 0.0.0.0:4007
+      # No NET_ADMIN here, and nothing to lock: the network has no route out.
+      MC_EGRESS_LOCK: "false"
+    volumes: ["agent-data:/data"]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [bench]
+    depends_on: [relay, upstream]
+
+  client:
+    <<: *python
+    profiles: [client]
+    entrypoint: ["python", "-m", "tools.base_bench.mc_agent.mc_client"]

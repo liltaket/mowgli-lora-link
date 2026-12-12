@@ -140,6 +140,7 @@ python3 -m tools.lora_usb.rf_budget
 - [Antenna placement and range](docs/ANTENNA_AND_RANGE.md)
 - [Hardware-in-the-loop runbook (band P)](docs/HIL_RUNBOOK.md)
 - [Roadmap and integration boundary](docs/ROADMAP.md)
+- [Base-station computer sizing (research)](docs/research/BASE_STATION_COMPUTE.md)
 
 ## Repository status and license
 
