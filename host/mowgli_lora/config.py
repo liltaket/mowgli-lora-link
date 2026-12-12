@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .msm import SIGNAL_IDS
+from .rtcm import MSM_CONSTELLATION_BASE
 from .rtcm_filter import ACTIONS, PRESETS, FilterConfig, TypeOverride
 
 
@@ -141,13 +143,118 @@ def _nonneg_float(value: object, name: str, maximum: float = 86400.0) -> float:
     return result
 
 
+#: RTK has little margin beyond this, and the base station page counts 10 s
+#: without a sent frame as not transmitting.
+MAX_EPOCH_INTERVAL_S = 10.0
+#: Filter keys that thin what a preset forwards.
+_THINNING_KEYS = ("epoch_interval_s", "constellations", "signals", "max_satellites")
+
+
+def _constellation(value: object, name: str) -> str:
+    known = {c.lower(): c for c in MSM_CONSTELLATION_BASE.values()}
+    if not isinstance(value, str) or value.lower() not in known:
+        raise ValueError(
+            f"{name}: unknown constellation {value!r}; use one of "
+            f"{', '.join(known.values())}"
+        )
+    return known[value.lower()]
+
+
+def _per_constellation(value: dict[str, Any], name: str) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, entry in value.items():
+        constellation = _constellation(key, name)
+        if constellation in result:
+            raise ValueError(f"{name} lists {constellation} twice")
+        result[constellation] = entry
+    return result
+
+
+def _epoch_interval(value: object) -> float | None:
+    if value is None:
+        return None
+    name = "rtcm.filter.epoch_interval_s"
+    interval = _nonneg_float(value, name, maximum=MAX_EPOCH_INTERVAL_S)
+    milliseconds = round(interval * 1000)
+    # A divisor of one day keeps the spacing even across day and week ends.
+    if (
+        milliseconds < 1
+        or abs(interval * 1000 - milliseconds) > 1e-6
+        or 86_400_000 % milliseconds
+    ):
+        raise ValueError(
+            f"{name} must be a positive number of whole milliseconds that "
+            "divides one day, such as 1, 2, 3, 5 or 10"
+        )
+    return milliseconds / 1000
+
+
+def _constellations(value: object) -> frozenset[str] | None:
+    if value is None:
+        return None
+    name = "rtcm.filter.constellations"
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{name} must be a non-empty list")
+    return frozenset(_constellation(item, name) for item in value)
+
+
+def _signals(value: object) -> dict[str, frozenset[int]]:
+    """``{constellation: [RINEX code or signal ID, ...]}`` as signal IDs."""
+    if value is None:
+        return {}
+    name = "rtcm.filter.signals"
+    result: dict[str, frozenset[int]] = {}
+    for constellation, entries in _per_constellation(
+        _mapping(value, name), name
+    ).items():
+        if not isinstance(entries, list) or not entries:
+            raise ValueError(f"{name}.{constellation} must be a non-empty list")
+        table = SIGNAL_IDS[constellation]
+        ids = set()
+        for entry in entries:
+            if isinstance(entry, str) and entry.upper() in table:
+                ids.add(table[entry.upper()])
+            elif type(entry) is int and 1 <= entry <= 32:
+                ids.add(entry)
+            else:
+                raise ValueError(
+                    f"{name}.{constellation}: unknown signal {entry!r}; use "
+                    f"{', '.join(table)} or a signal ID 1..32"
+                )
+        result[constellation] = frozenset(ids)
+    return result
+
+
+def _max_satellites(value: object) -> dict[str, int]:
+    """One cap for every constellation, or ``{constellation: cap}``."""
+    if value is None:
+        return {}
+    name = "rtcm.filter.max_satellites"
+    if isinstance(value, dict):
+        caps = _per_constellation(value, name)
+    else:
+        caps = dict.fromkeys(MSM_CONSTELLATION_BASE.values(), value)
+    for cap in caps.values():
+        if isinstance(cap, bool) or not isinstance(cap, int):
+            raise TypeError(f"{name} must be an integer or one per constellation")
+        if not 1 <= cap <= 64:
+            raise ValueError(f"{name} must be in range 1..64")
+    return caps
+
+
 def _filter_config(rtcm: dict[str, Any]) -> FilterConfig:
     """Validate ``rtcm.filter``; absent means no filtering (legacy behaviour)."""
     raw = rtcm.get("filter")
     if raw is None:
         return FilterConfig()
     data = _mapping(raw, "rtcm.filter")
-    unknown = set(data) - {"preset", "msm7_fallback", "msm7_fallback_after_s", "types"}
+    unknown = set(data) - {
+        "preset",
+        "msm7_fallback",
+        "msm7_fallback_after_s",
+        "types",
+        *_THINNING_KEYS,
+    }
     if unknown:
         raise ValueError(f"unknown rtcm.filter keys: {sorted(map(str, unknown))}")
     preset = data.get("preset", "none")
@@ -166,6 +273,9 @@ def _filter_config(rtcm: dict[str, Any]) -> FilterConfig:
         # sense on top of a preset and would otherwise silently do nothing
         # (drop) or drop every other type (forward).
         raise ValueError("rtcm.filter.types needs a preset other than none")
+    for key in _THINNING_KEYS:
+        if preset == "none" and data.get(key) is not None:
+            raise ValueError(f"rtcm.filter.{key} needs a preset other than none")
     types: dict[int, TypeOverride] = {}
     for key, value in _mapping(data.get("types") or {}, "rtcm.filter.types").items():
         try:
@@ -189,7 +299,16 @@ def _filter_config(rtcm: dict[str, Any]) -> FilterConfig:
                 interval, f"rtcm.filter.types.{key}.min_interval_s"
             )
         types[message_type] = TypeOverride(action, interval)
-    return FilterConfig(preset, fallback, after, types)
+    return FilterConfig(
+        preset,
+        fallback,
+        after,
+        types,
+        epoch_interval_s=_epoch_interval(data.get("epoch_interval_s")),
+        constellations=_constellations(data.get("constellations")),
+        signals=_signals(data.get("signals")),
+        max_satellites=_max_satellites(data.get("max_satellites")),
+    )
 
 
 def _bool(value: object, name: str) -> bool:

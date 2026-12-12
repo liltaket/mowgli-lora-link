@@ -71,9 +71,10 @@ class BaseService:
         for frame in frames:
             self.metrics.add("rtcm_frames_ingested")
             self.metrics.add(f"rtcm_type_{frame.message_type}")
-            if not self.ingress.admit(frame):
+            admitted = self.ingress.admit(frame)
+            if admitted is None:
                 continue
-            self.queue.append(frame)
+            self.queue.append(admitted)
             if len(self.queue) > self.MAX_QUEUED_RTCM_FRAMES:
                 self.queue.popleft()
                 self.metrics.add("rtcm_frames_dropped_queue_full")

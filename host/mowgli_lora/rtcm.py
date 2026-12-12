@@ -191,6 +191,26 @@ def parse_msm_header(raw: bytes) -> MsmHeader | None:
     )
 
 
+#: GPS time minus UTC, to place GLONASS epochs (GLONASS time is UTC + 3 h) on
+#: the GPS grid.  18 s since 2017; a new leap second would need it changed.
+GPS_UTC_LEAP_SECONDS = 18
+_DAY_MS = 86_400_000
+#: What to add to a constellation's epoch time to get GPS time.  BeiDou time is
+#: 14 s behind GPS; the others not listed use GPS time.
+_TO_GPS_MS = {
+    "BeiDou": 14_000,
+    "GLONASS": -3 * 3_600_000 + GPS_UTC_LEAP_SECONDS * 1000,
+}
+
+
+def gps_time_of_day_ms(header: MsmHeader) -> int:
+    """The header's epoch as milliseconds into the GPS day.
+
+    One receiver epoch gives the same value for every constellation.
+    """
+    return (header.epoch_ms + _TO_GPS_MS.get(header.constellation, 0)) % _DAY_MS
+
+
 @dataclass(frozen=True)
 class EpochBurst:
     """One receiver epoch's MSM burst as seen on the source stream."""

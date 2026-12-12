@@ -233,3 +233,81 @@ class FilterConfigValidationTest(unittest.TestCase):
             self.assertEqual("msm4", config.rtcm_filter.preset)
             with self.assertRaises(ValueError):
                 self._load(directory, robot)
+
+    BASE = (
+        "role: base\nmodem: {device: /dev/serial/by-id/usb-test}\n"
+        "rtcm:\n  input: {type: stdin}\n  filter:\n    preset: msm4\n"
+    )
+
+    def test_thinning_options_are_parsed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plain = self._load(directory, self.BASE).rtcm_filter
+            self.assertIsNone(plain.epoch_interval_s)
+            self.assertIsNone(plain.constellations)
+            self.assertEqual(({}, {}), (plain.signals, plain.max_satellites))
+            self.assertFalse(plain.thins_content)
+
+            config = self._load(
+                directory,
+                self.BASE + "    epoch_interval_s: 3\n"
+                "    constellations: [gps, Galileo, BEIDOU]\n"
+                "    signals:\n      GPS: [1C, 2w, 30]\n      BeiDou: [2I, 7I]\n"
+                "    max_satellites: {GPS: 10, galileo: 8}\n",
+            ).rtcm_filter
+            self.assertEqual(3.0, config.epoch_interval_s)
+            self.assertEqual({"GPS", "Galileo", "BeiDou"}, config.constellations)
+            self.assertEqual(
+                {"GPS": {2, 10, 30}, "BeiDou": {2, 14}}, dict(config.signals)
+            )
+            self.assertEqual({"GPS": 10, "Galileo": 8}, config.max_satellites)
+
+            capped = self._load(
+                directory, self.BASE + "    max_satellites: 8\n"
+            ).rtcm_filter.max_satellites
+            self.assertEqual(8, capped["GLONASS"])
+            self.assertEqual(7, len(capped))
+
+    def test_invalid_thinning_options_are_named_in_the_error(self):
+        cases = {
+            "epoch_interval_s: 0": "epoch_interval_s",
+            "epoch_interval_s: -1": "epoch_interval_s",
+            "epoch_interval_s: 7": "divides one day",
+            "epoch_interval_s: 0.0015": "divides one day",
+            "epoch_interval_s: 12": "range 0..10",
+            "epoch_interval_s: true": "must be a number",
+            "epoch_interval_s: soon": "must be a number",
+            "constellations: []": "non-empty list",
+            "constellations: GPS": "non-empty list",
+            "constellations: [GPS, Compass]": "unknown constellation 'Compass'",
+            "signals: [1C]": "must be a mapping",
+            "signals: {Navstar: [1C]}": "unknown constellation",
+            "signals: {GPS: []}": "non-empty list",
+            "signals: {GPS: [7Q]}": "unknown signal '7Q'",
+            "signals: {GPS: [33]}": "unknown signal 33",
+            "signals: {GPS: [true]}": "unknown signal True",
+            "signals: {GPS: [1C], gps: [2W]}": "lists GPS twice",
+            "max_satellites: 0": "1..64",
+            "max_satellites: 65": "1..64",
+            "max_satellites: 2.5": "integer",
+            "max_satellites: {GPS: true}": "integer",
+            "max_satellites: {XYZ: 4}": "unknown constellation",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for extra, message in cases.items():
+                with (
+                    self.subTest(extra=extra),
+                    self.assertRaisesRegex((TypeError, ValueError), message),
+                ):
+                    self._load(directory, f"{self.BASE}    {extra}\n")
+            none = self.BASE.replace("preset: msm4", "preset: none")
+            for extra in (
+                "epoch_interval_s: 2",
+                "constellations: [GPS]",
+                "signals: {GPS: [1C]}",
+                "max_satellites: 8",
+            ):
+                with (
+                    self.subTest(extra=extra),
+                    self.assertRaisesRegex(ValueError, "needs a preset"),
+                ):
+                    self._load(directory, f"{none}    {extra}\n")

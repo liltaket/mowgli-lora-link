@@ -29,6 +29,22 @@ rtcm:
     # types:
     #   1005: {min_interval_s: 5}
     #   1019: {action: forward, min_interval_s: 60}
+    # Optional thinning for radio profiles with less capacity. All off by
+    # default; each needs a preset. See "Base RTCM filter" in host/README.md.
+    # Forward only MSM epochs whose GNSS time is a multiple of this many
+    # seconds (must divide one day, at most 10):
+    # epoch_interval_s: 3
+    # Forward MSMs of these constellations only:
+    # constellations: [GPS, Galileo, BeiDou]
+    # Signals to keep, by RINEX code or MSM signal ID (MSM4/MSM7 are
+    # re-encoded); a constellation not listed keeps all of its signals:
+    # signals:
+    #   GPS: [1C, 2W, 2L]
+    #   Galileo: [1C, 7Q]
+    #   BeiDou: [2I, 7I]
+    # At most this many satellites per constellation, strongest mean C/N0 of
+    # the kept signals first. One number, or for example {GPS: 10, BeiDou: 8}:
+    # max_satellites: 8
 metrics:
   # The control API (/v1/...) shares this server and is served only on
   # loopback unless api.allow_non_loopback is true.
