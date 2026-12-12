@@ -1,4 +1,9 @@
-"""Base and robot service loops. RTCM only; no mower-control integration."""
+"""Base and robot service loops.
+
+RTCM transport is unconditional. Authenticated high-level commands, the
+freshness challenge and telemetry v2 are optional extensions that stay off
+unless configured; RTCM delivery never depends on them.
+"""
 
 from __future__ import annotations
 
@@ -19,6 +24,7 @@ from threading import Lock, Thread
 from tools.lora_usb import application
 
 from .config import ServiceConfig, load
+from .control_api import BaseApi, RobotLinkState, is_loopback_bind
 from .metrics import Metrics, serve_metrics
 from .modem import ModemTransport
 from .rtcm import RtcmFrame, RtcmStreamParser
@@ -31,9 +37,18 @@ class BaseService:
     MAX_QUEUED_RTCM_FRAMES = 128
 
     def __init__(
-        self, config: ServiceConfig, transport: ModemTransport, metrics: Metrics
+        self,
+        config: ServiceConfig,
+        transport: ModemTransport,
+        metrics: Metrics,
+        controller=None,
     ) -> None:
         self.config, self.transport, self.metrics = config, transport, metrics
+        self.controller = controller
+        self.link = RobotLinkState()
+        self.in_flight_command = None
+        self.in_flight_final = False
+        self.last_rtcm_frame_sent_at: float | None = None
         self.parser = RtcmStreamParser()
         self.ingress = IngressProcessor(config.rtcm_filter, metrics)
         self.queue: deque[RtcmFrame] = deque()
@@ -106,15 +121,24 @@ class BaseService:
         # Firmware diagnostics use the same single-command USB window as a
         # fragment. Poll only when no application work was pending before this
         # tick; a diagnostic must not add latency to RTCM.
-        self.transport.tick(diagnostics_idle=self.idle)
+        payloads = self.transport.tick(diagnostics_idle=self.idle)
+        if payloads:
+            self._handle_robot_packets(payloads, now)
         self.ingress.tick(now)
         for sequence, completed in self.transport.take_tx_outcomes():
             if sequence != self.in_flight:
                 self.metrics.add("radio_tx_unexpected_outcomes")
                 continue
             self.in_flight = None
+            if self.in_flight_command is not None:
+                attempt, self.in_flight_command = self.in_flight_command, None
+                self.controller.on_tx_outcome(attempt, completed)
+                continue
             if completed is True:
                 self.metrics.add("rtcm_fragments_tx_completed")
+                if self.in_flight_final:
+                    self.metrics.add("rtcm_frames_sent")
+                    self.last_rtcm_frame_sent_at = now
             elif completed is False:
                 self.fragments.clear()
                 self.metrics.add("rtcm_fragments_tx_failed")
@@ -129,10 +153,15 @@ class BaseService:
             self.session, self.message_id = self.transport.session, 0
             self.fragments.clear()
             self.in_flight = None
+            if self.in_flight_command is not None:
+                attempt, self.in_flight_command = self.in_flight_command, None
+                self.controller.on_tx_outcome(attempt, None)
             self.metrics.add("app_sender_session_resets")
         while self.queue and now - self.queue[0].received_at > 0.8:
             self.queue.popleft()
             self.metrics.add("rtcm_frames_dropped_stale")
+        if self.controller is not None:
+            self.controller.tick(now)
         if not self.transport.connected:
             self._update_queue_metrics(now)
             return
@@ -150,6 +179,14 @@ class BaseService:
             else:
                 for fragment in fragments:
                     self.fragments.append((fragment, frame.received_at))
+        if (
+            self.controller is not None
+            and self.in_flight is None
+            and self.transport.ready_for_send
+        ):
+            # A due command goes ahead of the next RTCM fragment but never
+            # preempts a fragment that is already in flight.
+            self._send_command(now)
         if self.in_flight is None and self.fragments and self.transport.ready_for_send:
             fragment, received_at = self.fragments[0]
             source_age_ms = int((now - received_at) * 1000)
@@ -167,15 +204,97 @@ class BaseService:
                     self.metrics.add("rtcm_fragments_dropped_disconnected")
                 else:
                     self.in_flight = sequence
+                    self.in_flight_final = fragment.body[4] == fragment.body[5] - 1
                     self.metrics.add("rtcm_fragments_usb_accepted")
                     self.metrics.add("lora_bytes_sent", len(encoded))
                     self.lora_rate.append((now, len(encoded)))
         self._update_rates(now)
         self._update_queue_metrics(now)
 
+    def _next_message_id(self) -> int:
+        self.message_id = 1 if self.message_id == 0xFFFFFFFF else self.message_id + 1
+        return self.message_id
+
+    def _send_command(self, now: float) -> None:
+        packet = self.controller.next_packet(now)
+        if packet is None:
+            return
+        body, attempt = packet
+        encoded = application.encode(
+            application.Frame(
+                application.SECURE_REQUEST,
+                self.session,
+                self._next_message_id(),
+                0,
+                body,
+            )
+        )
+        sequence = self.transport.send_air(encoded)
+        self.controller.sent(attempt, sequence is not None)
+        if sequence is not None:
+            self.in_flight, self.in_flight_command = sequence, attempt
+            self.metrics.add("lora_command_bytes_sent", len(encoded))
+
+    def _handle_robot_packets(self, payloads: list[bytes], now: float) -> None:
+        metadata = getattr(self.transport, "last_rx_metadata", None) or []
+        for index, payload in enumerate(payloads):
+            try:
+                frame = application.decode(payload)
+                if frame.typ == application.TELEMETRY_V2:
+                    sample = application.decode_telemetry_v2(frame.body)
+                    self.link.on_telemetry(sample, now, frame.source_age_ms)
+                    self.metrics.add("robot_telemetry_received")
+                elif frame.typ == application.CHALLENGE:
+                    challenge = application.decode_challenge(frame.body)
+                    if self.controller is not None:
+                        self.controller.on_challenge(challenge, now)
+                    self.metrics.add("robot_challenges_received")
+                elif frame.typ == application.SECURE_RESPONSE:
+                    if self.controller is not None:
+                        self.controller.on_response(frame.body, now)
+                    self.metrics.add("robot_responses_received")
+                else:
+                    self.metrics.add("robot_rx_unexpected_type")
+                    continue
+            except application.ApplicationError:
+                self.metrics.add("robot_rx_decode_failures")
+                continue
+            rssi, snr = metadata[index] if index < len(metadata) else (None, None)
+            self.link.on_packet(now, rssi, snr)
+
+    def status_document(self, now: float) -> dict[str, object]:
+        """``/v1/status`` without ``robot_link``; unknown values are null."""
+        values = self.metrics.snapshot()
+
+        def flag(name: str) -> bool | None:
+            return bool(values[name]) if name in values else None
+
+        sent_at = self.last_rtcm_frame_sent_at
+        return {
+            "modem": {
+                "connected": bool(self.transport.connected),
+                "radio_ready": flag("modem_radio_ready"),
+                "profile_id": getattr(self.transport, "profile_id", None),
+                "profile_name": getattr(self.transport, "profile_name", None),
+            },
+            "rtcm": {
+                "source_connected": flag("rtcm_source_connected"),
+                "frames_sent": int(values.get("rtcm_frames_sent", 0)),
+                "bytes_per_s": values.get("lora_application_bytes_per_second", 0),
+                "last_frame_age_s": None
+                if sent_at is None
+                else round(max(0.0, now - sent_at), 3),
+            },
+        }
+
     @property
     def idle(self) -> bool:
-        return not self.queue and not self.fragments and self.in_flight is None
+        return (
+            not self.queue
+            and not self.fragments
+            and self.in_flight is None
+            and (self.controller is None or self.controller.idle)
+        )
 
 
 class TcpRtcmOutput:
@@ -279,21 +398,33 @@ class TcpRtcmOutput:
 
 class RobotService:
     def __init__(
-        self, transport: ModemTransport, output: TcpRtcmOutput, metrics: Metrics
+        self,
+        transport: ModemTransport,
+        output: TcpRtcmOutput,
+        metrics: Metrics,
+        control=None,
     ) -> None:
         self.transport, self.output, self.metrics = transport, output, metrics
+        self.control = control
         self.reassembler = application.Reassembler()
 
     def step(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
-        for payload in self.transport.tick():
+        if self.control is None:
+            payloads = self.transport.tick()
+        else:
+            payloads = self.transport.tick(diagnostics_idle=self.control.idle)
+            if payloads:
+                self.control.on_radio_packet(now)
+        for payload in payloads:
             try:
                 frame = application.decode(payload)
             except application.ApplicationError:
                 self.metrics.add("application_decode_failures")
                 continue
             if frame.typ != application.RTCM_FRAGMENT:
-                self.metrics.add("application_non_rtcm_frames")
+                if self.control is None or not self.control.on_frame(frame, now):
+                    self.metrics.add("application_non_rtcm_frames")
                 continue
             try:
                 raw = self.reassembler.add(frame, now)
@@ -306,10 +437,14 @@ class RobotService:
                 self.metrics.add("rtcm_frames_delivered")
                 self.metrics.add("rtcm_output_bytes", len(raw))
                 self.metrics.add("rtcm_tcp_clients_delivered", self.output.publish(raw))
+                if self.control is not None:
+                    self.control.on_rtcm_frame(raw, now)
         self.reassembler.expire(now)
         self.output.flush()
         self.metrics.set("rtcm_reassembly_timeouts", self.reassembler.timeout_count)
         self.metrics.set("rtcm_reassembly_conflicts", self.reassembler.conflict_count)
+        if self.control is not None:
+            self.control.poll(now)
 
 
 @dataclass
@@ -583,12 +718,27 @@ class _InputPump:
         self.thread.start()
 
 
+def _load_secure_context(config: ServiceConfig, metrics: Metrics):
+    """Load the OSCORE context; any doubt leaves commands disabled."""
+    from .secure import ContextUnavailable, SecureContext
+
+    try:
+        context = SecureContext(config.commands.context_dir, config.role)
+    except ContextUnavailable as exc:
+        LOG.error("authenticated commands disabled: %s", exc)
+        metrics.set("command_context_loaded", 0)
+        return None
+    metrics.set("command_context_loaded", 1)
+    return context
+
+
 def _run_base(
     config: ServiceConfig,
     metrics: Metrics,
     stopped: list[bool],
     transport_factory=ModemTransport,
     input_pump_factory=_InputPump,
+    api: BaseApi | None = None,
 ) -> None:
     modem = transport_factory(
         config.modem.device,
@@ -597,7 +747,19 @@ def _run_base(
         config.modem.reconnect_seconds,
     )
     modem.allowed_profiles = frozenset(config.radio_allowed_profiles)
-    service = BaseService(config, modem, metrics)
+    controller = None
+    if config.commands.enabled:
+        from .commands import BaseCommandController
+
+        controller = BaseCommandController(
+            _load_secure_context(config, metrics),
+            config.commands.allow,
+            config.commands.expiry_ms,
+            metrics,
+        )
+    service = BaseService(config, modem, metrics, controller=controller)
+    if api is not None:
+        api.attach(service.status_document, service.link, controller)
     pump = input_pump_factory(config.rtcm_input, stopped, metrics)
     pump.start()
     source_done = False
@@ -644,6 +806,8 @@ def _run_base(
                 break
     finally:
         modem.close()
+        if controller is not None and controller.context is not None:
+            controller.context.close()
 
 
 def _run_robot(config: ServiceConfig, metrics: Metrics, stopped: list[bool]) -> None:
@@ -660,7 +824,8 @@ def _run_robot(config: ServiceConfig, metrics: Metrics, stopped: list[bool]) -> 
         config.modem.reconnect_seconds,
     )
     modem.allowed_profiles = frozenset(config.radio_allowed_profiles)
-    service = RobotService(modem, publisher, metrics)
+    control, local, context = _robot_control(config, modem, metrics)
+    service = RobotService(modem, publisher, metrics, control=control)
     try:
         while not stopped[0]:
             service.step()
@@ -668,6 +833,40 @@ def _run_robot(config: ServiceConfig, metrics: Metrics, stopped: list[bool]) -> 
     finally:
         publisher.close()
         modem.close()
+        if local is not None:
+            local.close()
+        if context is not None:
+            context.close()
+
+
+def _robot_control(config: ServiceConfig, transport, metrics: Metrics):
+    """Build optional command/telemetry handling; failures leave RTCM intact."""
+    if not (config.commands.enabled or config.telemetry.enabled):
+        return None, None, None
+    from .control_ipc import LocalControlServer
+    from .robot_control import RobotControl
+
+    try:
+        local = LocalControlServer(config.control_socket, metrics)
+    except (OSError, ValueError) as exc:
+        LOG.error("robot control socket unavailable; RTCM only: %s", exc)
+        return None, None, None
+    handler = context = None
+    if config.commands.enabled:
+        from .commands import RobotCommandHandler
+
+        context = _load_secure_context(config, metrics)
+        handler = RobotCommandHandler(context, config.commands.allow, local, metrics)
+    control = RobotControl(
+        transport,
+        metrics,
+        handler=handler,
+        local=local,
+        telemetry_interval_s=config.telemetry.interval_s
+        if config.telemetry.enabled
+        else None,
+    )
+    return control, local, context
 
 
 def _main(role: str) -> None:
@@ -681,14 +880,29 @@ def _main(role: str) -> None:
         level=config.logging_level, format="%(asctime)s %(levelname)s %(message)s"
     )
     metrics = Metrics()
+    api = None
+    if role == "base":
+        api_enabled = (
+            is_loopback_bind(config.metrics_bind) or config.api_allow_non_loopback
+        )
+        if not api_enabled:
+            LOG.warning(
+                "/v1 API disabled: metrics.bind %s is not loopback and "
+                "api.allow_non_loopback is false",
+                config.metrics_bind,
+            )
+        api = BaseApi(enabled=api_enabled, allow_any_host=config.api_allow_non_loopback)
     server = serve_metrics(
-        metrics, config.metrics_bind, config.metrics_port, role=config.role
+        metrics, config.metrics_bind, config.metrics_port, role=config.role, api=api
     )
     stopped = [False]
     signal.signal(signal.SIGTERM, lambda *_: stopped.__setitem__(0, True))
     signal.signal(signal.SIGINT, lambda *_: stopped.__setitem__(0, True))
     try:
-        (_run_base if role == "base" else _run_robot)(config, metrics, stopped)
+        if role == "base":
+            _run_base(config, metrics, stopped, api=api)
+        else:
+            _run_robot(config, metrics, stopped)
     finally:
         server.shutdown()
 

@@ -29,7 +29,20 @@ rtcm:
     #   1005: {min_interval_s: 5}
     #   1019: {action: forward, min_interval_s: 60}
 metrics:
+  # The control API (/v1/...) shares this server and is served only on
+  # loopback unless api.allow_non_loopback is true.
   bind: 127.0.0.1
   port: 9608
+# Authenticated high-level robot commands. Off by default; see host/README.md
+# for pairing. Requires: pip install '.[secure]'
+commands:
+  enabled: false
+  context_dir: /var/lib/mowgli-lora/oscore
+  # Commands the local API accepts. The robot's own allowlist is authoritative.
+  allow: [stop, home]
+  # Validity window of each command, 500..5000 ms.
+  expiry_ms: 4000
+api:
+  allow_non_loopback: false
 logging:
   level: INFO

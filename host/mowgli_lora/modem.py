@@ -52,6 +52,9 @@ class ModemTransport:
         self.radio_config: protocol.RadioConfig | None = None
         self.pending: dict[int, tuple[int, float]] = {}
         self.received: deque[bytes] = deque()
+        self._received_metadata: deque[tuple[float, float]] = deque()
+        #: ``(rssi_dbm, snr_db)`` for each payload of the latest ``tick()``.
+        self.last_rx_metadata: list[tuple[float, float]] = []
         self._tx_outcomes: deque[tuple[int, bool | None]] = deque()
         self._timed_out_radio: OrderedDict[int, float] = OrderedDict()
         self._next_attempt = 0.0
@@ -126,6 +129,7 @@ class ModemTransport:
         self.serial = None
         self.pending.clear()
         self.received.clear()
+        self._received_metadata.clear()
         self._timed_out_radio.clear()
         self.handshake_complete = False
         self.radio_ready = False
@@ -237,6 +241,7 @@ class ModemTransport:
         return outcomes
 
     def tick(self, *, diagnostics_idle: bool = True) -> list[bytes]:
+        self.last_rx_metadata = []
         self._open()
         if self.serial is None:
             self.metrics.set("modem_ready_for_send", 0)
@@ -300,8 +305,9 @@ class ModemTransport:
                 self.metrics.add("radio_rx_received")
                 self._last_radio_rx = time.monotonic()
                 try:
-                    *_, payload = protocol.parse_radio_rx(frame.payload)
+                    _, _, rssi, snr, _, payload = protocol.parse_radio_rx(frame.payload)
                     self.received.append(payload)
+                    self._received_metadata.append((rssi, snr))
                     self.metrics.add("rx_event_queued")
                     self.metrics.add("application_frames_decoded")
                 except protocol.ProtocolError:
@@ -357,6 +363,8 @@ class ModemTransport:
         self.metrics.set("modem_ready_for_send", int(self.ready_for_send))
         events = list(self.received)
         self.received.clear()
+        self.last_rx_metadata = list(self._received_metadata)
+        self._received_metadata.clear()
         return events
 
     def _remember_timed_out_radio(self, sequence: int, now: float) -> None:
@@ -420,6 +428,7 @@ class ModemTransport:
                 self._tx_outcomes.append((sequence, False))
         self.pending.clear()
         self.received.clear()
+        self._received_metadata.clear()
         self._begin_fresh_session()
         self.metrics.set("modem_handshake_complete", 0)
         self.metrics.set("modem_ready_for_send", 0)

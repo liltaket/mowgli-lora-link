@@ -104,12 +104,19 @@ rtcm:
                 ):
                     self._load_text(directory, text)
 
-    def test_radio_allowed_profiles_default_and_validation(self):
-        prefix = """role: robot
+    BASE = """role: base
+modem: {device: /dev/serial/by-id/usb-test}
+rtcm:
+  input: {type: stdin}
+"""
+    ROBOT = """role: robot
 modem: {device: /dev/serial/by-id/usb-test}
 rtcm:
   output: {type: tcp, bind: 127.0.0.1, port: 2233}
 """
+
+    def test_radio_allowed_profiles_default_and_validation(self):
+        prefix = self.ROBOT
         with tempfile.TemporaryDirectory() as directory:
             self.assertEqual(
                 (2, 3), self._load_text(directory, prefix).radio_allowed_profiles
@@ -126,3 +133,71 @@ rtcm:
                     self._load_text(
                         directory, prefix + f"radio:\n  allowed_profiles: {value}\n"
                     )
+
+    def test_commands_and_telemetry_are_off_by_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for text in (self.BASE, self.ROBOT):
+                config = self._load_text(directory, text)
+                self.assertFalse(config.commands.enabled)
+                self.assertEqual(("stop", "home"), config.commands.allow)
+                self.assertFalse(config.telemetry.enabled)
+                self.assertEqual(2.0, config.telemetry.interval_s)
+                self.assertFalse(config.api_allow_non_loopback)
+
+    def test_example_configs_load_with_control_disabled(self):
+        examples = Path(__file__).parents[1] / "config"
+        for name in ("base.example.yaml", "robot.example.yaml"):
+            config = load(examples / name)
+            self.assertFalse(config.commands.enabled, name)
+            self.assertFalse(config.telemetry.enabled, name)
+            self.assertEqual("/var/lib/mowgli-lora/oscore", config.commands.context_dir)
+
+    def test_valid_command_and_telemetry_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            robot = self._load_text(
+                directory,
+                self.ROBOT
+                + "commands: {enabled: true, context_dir: /var/lib/x, "
+                + "allow: [stop, home, start]}\n"
+                + "telemetry: {enabled: true, interval_s: 0.5}\n"
+                + "control: {socket: /run/x/control.sock}\n",
+            )
+            self.assertTrue(robot.commands.enabled)
+            self.assertEqual(("stop", "home", "start"), robot.commands.allow)
+            self.assertEqual(0.5, robot.telemetry.interval_s)
+            self.assertEqual("/run/x/control.sock", robot.control_socket)
+            base = self._load_text(
+                directory,
+                self.BASE
+                + "commands: {enabled: true, context_dir: /var/lib/x, expiry_ms: 5000}\n"
+                + "api: {allow_non_loopback: true}\n",
+            )
+            self.assertEqual(5000, base.commands.expiry_ms)
+            self.assertTrue(base.api_allow_non_loopback)
+
+    def test_rejects_unsafe_command_settings(self):
+        invalid = (
+            (self.BASE, "commands: {enabled: true}\n"),
+            (self.BASE, "commands: {enabled: true, context_dir: relative/dir}\n"),
+            (self.BASE, "commands: {enabled: 'yes', context_dir: /x}\n"),
+            (self.BASE, "commands: {allow: [stop, reset_emergency]}\n"),
+            (self.BASE, "commands: {allow: [stop, stop]}\n"),
+            (self.BASE, "commands: {allow: stop}\n"),
+            (self.BASE, "commands: {expiry_ms: 5001}\n"),
+            (self.BASE, "commands: {expiry_ms: 100}\n"),
+            (self.ROBOT, "commands: {expiry_ms: 4000}\n"),
+            (self.BASE, "telemetry: {enabled: true}\n"),
+            (self.ROBOT, "telemetry: {interval_s: 0.1}\n"),
+            (self.ROBOT, "telemetry: {interval_s: .nan}\n"),
+            (self.BASE, "control: {socket: /run/x.sock}\n"),
+            (self.ROBOT, "control: {socket: relative.sock}\n"),
+            (self.ROBOT, "api: {allow_non_loopback: true}\n"),
+            (self.BASE, "api: {allow_non_loopback: 1}\n"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for prefix, extra in invalid:
+                with (
+                    self.subTest(extra=extra),
+                    self.assertRaises((TypeError, ValueError)),
+                ):
+                    self._load_text(directory, prefix + extra)

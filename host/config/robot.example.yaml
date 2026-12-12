@@ -17,5 +17,19 @@ rtcm:
 metrics:
   bind: 127.0.0.1
   port: 9609
+# Authenticated high-level robot commands. Off by default; see host/README.md
+# for pairing. Requires: pip install '.[secure]'
+commands:
+  enabled: false
+  context_dir: /var/lib/mowgli-lora/oscore
+  # Only these commands are executed. start is opt-in.
+  allow: [stop, home]
+# Telemetry v2 uplink, collected by mowgli-lora-mowgli-rtcm --control-socket.
+telemetry:
+  enabled: false
+  interval_s: 2.0
+# Local socket shared with the ROS adapter (commands or telemetry enabled).
+control:
+  socket: /run/mowgli-lora-robot/control.sock
 logging:
   level: INFO

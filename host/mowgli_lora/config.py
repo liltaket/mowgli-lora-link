@@ -17,6 +17,27 @@ class ModemConfig:
     reconnect_seconds: float = 1.0
 
 
+COMMAND_NAMES = ("stop", "home", "start")
+DEFAULT_COMMAND_ALLOW = ("stop", "home")
+DEFAULT_CONTROL_SOCKET = "/run/mowgli-lora-robot/control.sock"
+
+
+@dataclass(frozen=True)
+class CommandsConfig:
+    """Authenticated high-level commands; off unless explicitly enabled."""
+
+    enabled: bool = False
+    context_dir: str | None = None
+    allow: tuple[str, ...] = DEFAULT_COMMAND_ALLOW
+    expiry_ms: int = 4000
+
+
+@dataclass(frozen=True)
+class TelemetryConfig:
+    enabled: bool = False
+    interval_s: float = 2.0
+
+
 @dataclass(frozen=True)
 class ServiceConfig:
     role: str
@@ -29,6 +50,10 @@ class ServiceConfig:
     #: Modem radio profile ids this host may transmit on (INFO ``profile_id``).
     radio_allowed_profiles: tuple[int, ...] = (2, 3)
     rtcm_filter: FilterConfig = field(default_factory=FilterConfig)
+    commands: CommandsConfig = field(default_factory=CommandsConfig)
+    telemetry: TelemetryConfig = field(default_factory=TelemetryConfig)
+    control_socket: str = DEFAULT_CONTROL_SOCKET
+    api_allow_non_loopback: bool = False
 
 
 def _mapping(value: object, name: str) -> dict[str, Any]:
@@ -159,6 +184,52 @@ def _filter_config(rtcm: dict[str, Any]) -> FilterConfig:
     return FilterConfig(preset, fallback, after, types)
 
 
+def _bool(value: object, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"{name} must be true or false")
+    return value
+
+
+def _absolute_path(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.startswith("/"):
+        raise ValueError(f"{name} must be an absolute path")
+    return value
+
+
+def _commands_config(role: str, data: dict[str, Any]) -> CommandsConfig:
+    commands = _mapping(data.get("commands") or {}, "commands")
+    enabled = _bool(commands.get("enabled", False), "commands.enabled")
+    context_dir = commands.get("context_dir")
+    if enabled or context_dir is not None:
+        context_dir = _absolute_path(context_dir, "commands.context_dir")
+    allow = commands.get("allow", list(DEFAULT_COMMAND_ALLOW))
+    if not isinstance(allow, list) or not all(isinstance(item, str) for item in allow):
+        raise ValueError("commands.allow must be a list of command names")
+    if len(set(allow)) != len(allow) or not set(allow) <= set(COMMAND_NAMES):
+        raise ValueError(f"commands.allow entries must be unique, from {COMMAND_NAMES}")
+    expiry_ms = commands.get("expiry_ms", 4000)
+    if isinstance(expiry_ms, bool) or not isinstance(expiry_ms, int):
+        raise TypeError("commands.expiry_ms must be an integer")
+    if not 500 <= expiry_ms <= 5000:
+        raise ValueError("commands.expiry_ms must be in range 500..5000")
+    if role == "robot" and "expiry_ms" in commands:
+        raise ValueError("commands.expiry_ms is a base setting")
+    return CommandsConfig(enabled, context_dir, tuple(allow), expiry_ms)
+
+
+def _telemetry_config(role: str, data: dict[str, Any]) -> TelemetryConfig:
+    if "telemetry" in data and role != "robot":
+        raise ValueError("telemetry is a robot setting")
+    telemetry = _mapping(data.get("telemetry") or {}, "telemetry")
+    enabled = _bool(telemetry.get("enabled", False), "telemetry.enabled")
+    interval = telemetry.get("interval_s", 2.0)
+    if isinstance(interval, bool) or not isinstance(interval, (int, float)):
+        raise TypeError("telemetry.interval_s must be a number")
+    if not math.isfinite(interval) or not 0.5 <= interval <= 60:
+        raise ValueError("telemetry.interval_s must be in range 0.5..60")
+    return TelemetryConfig(enabled, float(interval))
+
+
 def load(path: str | Path) -> ServiceConfig:
     try:
         import yaml
@@ -195,6 +266,20 @@ def load(path: str | Path) -> ServiceConfig:
     }:
         raise ValueError("metrics port or logging.level invalid")
     rtcm_input, rtcm_output = _rtcm_config(role, rtcm)
+    commands = _commands_config(role, data)
+    telemetry = _telemetry_config(role, data)
+    control = _mapping(data.get("control") or {}, "control")
+    if control and role != "robot":
+        raise ValueError("control is a robot setting")
+    control_socket = _absolute_path(
+        control.get("socket", DEFAULT_CONTROL_SOCKET), "control.socket"
+    )
+    api = _mapping(data.get("api") or {}, "api")
+    if api and role != "base":
+        raise ValueError("api is a base setting")
+    api_allow_non_loopback = _bool(
+        api.get("allow_non_loopback", False), "api.allow_non_loopback"
+    )
     return ServiceConfig(
         role=role,
         modem=ModemConfig(
@@ -209,4 +294,8 @@ def load(path: str | Path) -> ServiceConfig:
         rtcm_output=rtcm_output,
         radio_allowed_profiles=allowed_profiles,
         rtcm_filter=_filter_config(rtcm) if role == "base" else FilterConfig(),
+        commands=commands,
+        telemetry=telemetry,
+        control_socket=control_socket,
+        api_allow_non_loopback=api_allow_non_loopback,
     )

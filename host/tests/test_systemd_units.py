@@ -34,6 +34,23 @@ class SystemdUnitTest(unittest.TestCase):
                 service = self._load(name)["Service"]
                 self.assertIn("dialout", service["SupplementaryGroups"].split())
 
+    def test_services_get_private_writable_state_for_oscore_contexts(self):
+        for name in ("mowgli-lora-base.service", "mowgli-lora-robot.service"):
+            with self.subTest(unit=name):
+                service = self._load(name)["Service"]
+                self.assertEqual("mowgli-lora", service["StateDirectory"])
+                self.assertEqual("0700", service["StateDirectoryMode"])
+                self.assertEqual("0077", service["UMask"])
+
+    def test_robot_control_socket_directory_and_adapter_argument(self):
+        robot = self._load("mowgli-lora-robot.service")["Service"]
+        self.assertEqual("mowgli-lora-robot", robot["RuntimeDirectory"])
+        self.assertEqual("0750", robot["RuntimeDirectoryMode"])
+        self.assertIn("AF_UNIX", robot["RestrictAddressFamilies"].split())
+        adapter = self._load("mowgli-lora-mowgli-rtcm.service")["Service"]
+        self.assertIn('--control-socket "$CONTROL_SOCKET"', adapter["ExecStart"])
+        self.assertNotIn("${CONTROL_SOCKET", adapter["ExecStart"])
+
 
 if __name__ == "__main__":
     unittest.main()

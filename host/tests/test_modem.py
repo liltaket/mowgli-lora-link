@@ -509,6 +509,29 @@ class ModemTransportTest(unittest.TestCase):
         self.assertFalse(modem.handshake_complete)
         self.assertEqual(protocol.HELLO, next(iter(modem.pending.values()))[0])
 
+    def test_radio_rx_metadata_is_aligned_with_payloads(self):
+        serial = FakeSerial()
+        modem = ModemTransport(
+            "/dev/serial/by-id/test",
+            Metrics(),
+            serial_factory=lambda *_args, **_kwargs: serial,
+        )
+        modem.tick()
+        modem._last_diagnostics = time.monotonic()
+        serial.input.extend(self._info(modem.session, 1, 11))
+        modem.tick()
+        for rssi, snr, payload in ((-9750, 625, b"one"), (-11000, -250, b"two")):
+            header = struct.pack(">IIhhI", 7, 1, rssi, snr, 0)
+            serial.input.extend(
+                protocol.encode_frame(
+                    protocol.RADIO_RX, modem.session, 0, header + payload
+                )
+            )
+        self.assertEqual([b"one", b"two"], modem.tick())
+        self.assertEqual([(-97.5, 6.25), (-110.0, -2.5)], modem.last_rx_metadata)
+        self.assertEqual([], modem.tick())
+        self.assertEqual([], modem.last_rx_metadata)
+
     def test_continuous_radio_rx_defers_diagnostics_polling(self):
         serial = FakeSerial()
         modem = ModemTransport(

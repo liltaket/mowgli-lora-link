@@ -73,8 +73,18 @@ def health_for_role(metrics: Metrics, role: str) -> tuple[bool, dict[str, bool]]
 
 
 def serve_metrics(
-    metrics: Metrics, bind: str, port: int, *, role: str | None = None
+    metrics: Metrics,
+    bind: str,
+    port: int,
+    *,
+    role: str | None = None,
+    api: object | None = None,
 ) -> ThreadingHTTPServer:
+    """Serve /metrics, /healthz and, when given, the local ``/v1/`` API.
+
+    ``api`` provides ``MAX_BODY`` and ``handle(method, path, headers, body)``
+    returning ``(status, json_document)``.
+    """
     # Capture the producer's systemd identity once, not per HTTP receipt. It is
     # intentionally absent for manually launched/legacy services.
     invocation_id = os.environ.get("INVOCATION_ID", "")
@@ -82,7 +92,48 @@ def serve_metrics(
         invocation_id = ""
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 5
+
+        def _send_json(self, status: int, document: object) -> None:
+            payload = json.dumps(document).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def _api(self, method: str) -> None:
+            body = b""
+            if method == "POST":
+                if self.headers.get("Transfer-Encoding"):
+                    self.close_connection = True
+                    self._send_json(400, {"error": "invalid_request"})
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", ""))
+                except ValueError:
+                    self.close_connection = True
+                    self._send_json(411, {"error": "length_required"})
+                    return
+                if not 0 <= length <= api.MAX_BODY:
+                    self.close_connection = True
+                    self._send_json(413, {"error": "request_too_large"})
+                    return
+                body = self.rfile.read(length)
+            status, document = api.handle(method, self.path, self.headers, body)
+            self._send_json(status, document)
+
+        def do_POST(self) -> None:
+            if api is not None and self.path.startswith("/v1/"):
+                self._api("POST")
+            else:
+                self.send_error(404)
+
         def do_GET(self) -> None:
+            if api is not None and self.path.startswith("/v1/"):
+                self._api("GET")
+                return
             if self.path == "/metrics":
                 content_type, body = "text/plain; version=0.0.4", metrics.prometheus()
             elif self.path == "/healthz":
