@@ -28,7 +28,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
-          python -m pip install .
+          python -m pip install '.[secure]'
       - name: Format check
         run: python -m ruff format --check host tools
       - name: Lint
@@ -54,7 +54,7 @@ jobs:
             mowgli-lora-soak \
             mowgli-lora-rtcm-inspect mowgli-lora-rtcm-compare \
             mowgli-lora-rtcm-record mowgli-lora-rtcm-replay \
-            mowgli-lora-mowgli-rtcm; do
+            mowgli-lora-mowgli-rtcm mowgli-lora-pair; do
             command -v "$command"
             "$command" --help >/dev/null
           done
