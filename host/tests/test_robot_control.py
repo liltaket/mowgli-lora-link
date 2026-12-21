@@ -18,6 +18,14 @@ from host.mowgli_lora.uplink_sim import _with_multiple_message_bit
 from host.tests.secure_support import Clock
 from host.tests.test_service_integration import SimulatedRadio, SimulatedTransport
 from tools.lora_usb import application
+from tools.lora_usb.profiles import (
+    BAND_2G4_PROFILE_ID,
+    DEFAULT_LINK_TIMING,
+    PROFILE_PHY,
+    link_timing_for,
+)
+
+LAST_MSM = _with_multiple_message_bit(application.synthetic_rtcm(1097, 120, 1), 0)
 
 
 class MultipleMessageBitTest(unittest.TestCase):
@@ -41,19 +49,61 @@ class MultipleMessageBitTest(unittest.TestCase):
 class UplinkWindowTest(unittest.TestCase):
     def test_opens_after_last_msm_or_quiet_period(self):
         window = UplinkWindow()
-        self.assertTrue(window.is_open(0.0))
-        window.on_base_packet(1.0)
-        self.assertFalse(window.is_open(1.05))
+        self.assertTrue(window.is_open(0.0, 60))
+        window.on_base_packet(1.0, 200)
+        self.assertFalse(window.is_open(1.05, 60))
         more = _with_multiple_message_bit(application.synthetic_rtcm(1077, 120, 1), 1)
         window.on_rtcm_frame(more, 1.0)
-        self.assertFalse(window.is_open(1.05))
+        self.assertFalse(window.is_open(1.05, 60))
         last = _with_multiple_message_bit(application.synthetic_rtcm(1127, 120, 1), 0)
-        window.on_base_packet(1.06)
+        window.on_base_packet(1.06, 200)
         window.on_rtcm_frame(last, 1.06)
-        self.assertTrue(window.is_open(1.061))
-        window.on_base_packet(1.5)  # next burst starts
-        self.assertFalse(window.is_open(1.6))
-        self.assertTrue(window.is_open(1.5 + UplinkWindow.QUIET_S))
+        self.assertTrue(window.is_open(1.061, 60))
+        window.on_base_packet(1.5, 200)  # next burst starts
+        self.assertFalse(window.is_open(1.6, 60))
+        quiet_s = DEFAULT_LINK_TIMING.uplink_quiet_s
+        self.assertTrue(window.is_open(1.5 + quiet_s, 60))
+
+    def test_quiet_time_exceeds_the_longest_packet_on_every_profile(self):
+        for profile_id in PROFILE_PHY:
+            timing = link_timing_for(profile_id)
+            longest = timing.airtime_s(application.MAX_FRAME_SIZE)
+            self.assertGreater(timing.uplink_quiet_s, longest + 0.05, profile_id)
+
+    def epochs(self, count, *, burst_s=0.35, interval_s=1.0):
+        """A window that has heard ``count`` bursts of two 200-byte packets."""
+        window = UplinkWindow(link_timing_for(BAND_2G4_PROFILE_ID))
+        airtime = window.timing.airtime_s(200)
+        for epoch in range(count):
+            start = 10.0 + epoch * interval_s
+            window.on_base_packet(start + airtime, 200)
+            window.on_base_packet(start + burst_s, 200)
+            window.on_rtcm_frame(LAST_MSM, start + burst_s)
+        return window, start
+
+    def test_keeps_clear_of_the_predicted_next_burst(self):
+        window, start = self.epochs(4)
+        airtime = window.timing.airtime_s(60)
+        latest = start + 1.0 - airtime - window.GUARD_S
+        self.assertTrue(window.is_open(start + 0.36, 60))
+        self.assertTrue(window.is_open(latest - 0.01, 60))
+        self.assertFalse(window.is_open(latest + 0.01, 60))
+        # The burst may be on air: wait until its first packet would be heard.
+        quiet_s = window.timing.uplink_quiet_s
+        self.assertFalse(window.is_open(start + 1.1, 60))
+        self.assertTrue(window.is_open(start + 1.0 + quiet_s + 0.06, 60))
+        self.assertFalse(window.is_open(start + 1.97, 60))
+
+    def test_prediction_needs_history_and_expires_when_the_base_is_silent(self):
+        window, start = self.epochs(3)
+        self.assertTrue(window.is_open(start + 0.98, 60))
+        window, start = self.epochs(4)
+        self.assertFalse(window.is_open(start + 4.98, 60))
+        self.assertTrue(window.is_open(start + 5.98, 60))
+
+    def test_long_bursts_never_starve_the_uplink(self):
+        window, start = self.epochs(6, burst_s=0.95)
+        self.assertTrue(window.is_open(start + 0.951, 60))
 
 
 class _StubHandler:
@@ -147,13 +197,25 @@ class RobotControlTest(unittest.TestCase):
 
     def test_window_defers_uplink_during_a_burst(self):
         self.local.sample = application.TelemetryV2()
-        self.control.on_radio_packet(10.0)
+        self.control.on_radio_packet(10.0, 200)
         self.control.poll(10.05)
         self.assertEqual([], self.sent_types())
         self.assertEqual(1, self.metrics.snapshot()["uplink_window_deferrals"])
         last = _with_multiple_message_bit(application.synthetic_rtcm(1077, 120, 1), 0)
         self.control.on_rtcm_frame(last, 10.06)
         self.control.poll(10.06)
+        self.assertEqual([application.TELEMETRY_V2], self.sent_types())
+
+    def test_quiet_time_follows_the_modem_profile(self):
+        self.local.sample = application.TelemetryV2()
+        self.transport.profile_id = BAND_2G4_PROFILE_ID
+        self.control.poll(9.0)
+        self.assertEqual([application.TELEMETRY_V2], self.sent_types())
+        self.control.poll(9.1)
+        self.control.on_radio_packet(20.0, 200)
+        self.control.poll(20.18)  # the next full packet may still be on air
+        self.assertEqual([], self.sent_types())
+        self.control.poll(20.23)
         self.assertEqual([application.TELEMETRY_V2], self.sent_types())
 
     def test_secure_requests_are_routed_and_other_frames_are_not(self):

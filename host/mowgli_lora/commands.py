@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from tools.lora_usb import application
+from tools.lora_usb.profiles import DEFAULT_LINK_TIMING
 
 from .metrics import Metrics
 from .secure import (
@@ -27,6 +28,7 @@ from .secure import (
     ContextUnavailable,
     CounterRollback,
     FreshnessUnproven,
+    ProtectedRequest,
     ReplayRejected,
     SecureContext,
     SecureError,
@@ -109,7 +111,6 @@ class _CacheEntry:
 class RobotCommandHandler:
     """Verify protected commands and produce protected, request-bound ACKs."""
 
-    CHALLENGE_ROTATE_S = 10.0
     CHALLENGE_LIFETIME_S = 20.0
     CHALLENGE_BROADCAST_S = 3.0
     CACHE_SIZE = 64
@@ -134,7 +135,9 @@ class RobotCommandHandler:
         self.target = 0
         while not self.target:
             self.target = int.from_bytes(self._random(4), "big")
-        self.challenges: deque[_RobotChallenge] = deque(maxlen=2)
+        self.challenges: deque[_RobotChallenge] = deque(
+            maxlen=1 + math.ceil(self.CHALLENGE_LIFETIME_S / self.CHALLENGE_BROADCAST_S)
+        )
         self.cache: OrderedDict[bytes, _CacheEntry] = OrderedDict()
         self.active: bytes | None = None
         self.responses: deque[tuple[bytes, bytes]] = deque()
@@ -147,15 +150,22 @@ class RobotCommandHandler:
     # -- challenges ----------------------------------------------------------
 
     def _rotate(self, now: float) -> None:
+        """Use a new value for every broadcast.
+
+        Expiry counts from when the robot sent the value the base answers. If a
+        value were repeated, a base that missed the first broadcast would have
+        its commands expire early, on a weak link before they could arrive.
+        """
         if not self.ready:
             return
         current = self.challenges[-1] if self.challenges else None
-        if current is None or now - current.created_at >= self.CHALLENGE_ROTATE_S:
+        if current is None or (
+            current.first_tx_at is not None and now >= self._next_broadcast
+        ):
             challenge = _RobotChallenge(
                 self._random(application.CHALLENGE_VALUE_SIZE), now
             )
             self.challenges.append(challenge)
-            self.context.set_echo_recovery(challenge.value)
             self._next_broadcast = now
             self.metrics.add("command_challenges_rotated")
 
@@ -170,6 +180,19 @@ class RobotCommandHandler:
             ):
                 return challenge
         return None
+
+    def _unprotect(self, body: bytes, now: float) -> ProtectedRequest:
+        """After a lost replay window, any live challenge proves freshness."""
+        for challenge in reversed(self.challenges):
+            if self._live_challenge(challenge.value, now) is None:
+                continue
+            self.context.set_echo_recovery(challenge.value)
+            try:
+                return self.context.unprotect_request(body)
+            except FreshnessUnproven:
+                continue
+        self.context.set_echo_recovery(self.challenges[-1].value)
+        return self.context.unprotect_request(body)
 
     def challenge_due(self, now: float) -> bool:
         self._rotate(now)
@@ -210,7 +233,7 @@ class RobotCommandHandler:
             return
         self._rotate(now)
         try:
-            request = self.context.unprotect_request(body)
+            request = self._unprotect(body, now)
         except FreshnessUnproven:
             self.metrics.add("command_requests_freshness_unproven")
             return
@@ -400,7 +423,6 @@ class BaseCommandController:
     """Queue, protect, retry and track commands; thread-safe for the HTTP API."""
 
     MAX_HISTORY = 64
-    RETRY_OFFSETS_S = (0.0, 0.3, 0.7)
     CHALLENGE_WAIT_S = 4.0
     CHALLENGE_MARGIN_S = 0.5
     ACK_GRACE_S = 2.0
@@ -434,6 +456,8 @@ class BaseCommandController:
         self.robot_flags = 0
         self.challenges: OrderedDict[bytes, list[float]] = OrderedDict()
         self._message_id = int.from_bytes(self._random(2), "big")
+        #: Attempt times; the base service sets them from the radio profile.
+        self.retry_offsets_s = DEFAULT_LINK_TIMING.command_offsets_s
 
     @property
     def enabled(self) -> bool:
@@ -587,8 +611,8 @@ class BaseCommandController:
                 record.first_send_at = now
                 record.final_deadline = now + self.expiry_ms / 1000 + self.ACK_GRACE_S
             index = len(record.attempts)
-            if index >= len(self.RETRY_OFFSETS_S) or now < (
-                record.first_send_at + self.RETRY_OFFSETS_S[index]
+            if index >= len(self.retry_offsets_s) or now < (
+                record.first_send_at + self.retry_offsets_s[index]
             ):
                 return None
             tokens = {attempt.token for attempt in record.attempts}

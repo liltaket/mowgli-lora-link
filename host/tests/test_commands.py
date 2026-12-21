@@ -12,8 +12,10 @@ from host.tests.secure_support import (
     PairedContextDirs,
     requires_aiocoap,
     requires_non_root,
+    simulate_crash,
 )
 from tools.lora_usb import application
+from tools.lora_usb.profiles import BAND_2G4_PROFILE_ID, link_timing_for
 
 
 class BaseControllerWithoutContextTest(unittest.TestCase):
@@ -208,6 +210,16 @@ class CommandFlowTest(unittest.TestCase):
                 bodies.append((offset, packet[0]))
         self.assertEqual([0.3, 0.7], [offset for offset, _ in bodies[1:]])
 
+    def test_retries_wait_for_the_robot_quiet_time_on_slow_profiles(self):
+        timing = link_timing_for(BAND_2G4_PROFILE_ID)
+        ack_s = timing.airtime_s(60)
+        first, second, third = timing.command_offsets_s
+        request_s = timing.airtime_s(100)
+        for attempt, following in ((first, second), (second, third)):
+            self.assertGreater(
+                following, attempt + request_s + timing.uplink_quiet_s + ack_s
+            )
+
     def test_replay_is_rejected_without_side_effect_or_response(self):
         self.submit("stop")
         self.challenge()
@@ -262,6 +274,37 @@ class CommandFlowTest(unittest.TestCase):
         self.assertTrue(self.controller.on_response(response, self.clock.now))
         self.assertEqual(("rejected", "expired"), self.state(record_id))
 
+    def test_command_after_lost_challenge_broadcasts_keeps_its_full_expiry(self):
+        for _ in range(3):  # lost on air
+            value, _ = self.handler.challenge_body(self.clock.now)
+            self.handler.challenge_sent(value, self.clock.now)
+            self.clock.advance(RobotCommandHandler.CHALLENGE_BROADCAST_S)
+        record_id = self.submit("stop")
+        self.challenge()
+        body = self.next_request()
+        self.clock.advance(3.9)  # expiry is 4000 ms
+        response = self.robot_handles(body)
+        self.assertTrue(self.controller.on_response(response, self.clock.now))
+        self.assertEqual(("acked", "applied"), self.state(record_id))
+
+    def test_unclean_restart_accepts_any_live_challenge(self):
+        self.submit("stop")
+        self.challenge()
+        self.robot_handles(self.next_request())
+        simulate_crash(self.robot_context)
+        self.start_robot(("stop", "home"))
+        self.controller.tick(self.clock.now + 10)
+        record_id = self.submit("home")
+        self.challenge()
+        body = self.next_request()
+        # The robot broadcasts a newer challenge, which the base misses.
+        self.clock.advance(RobotCommandHandler.CHALLENGE_BROADCAST_S)
+        value, _ = self.handler.challenge_body(self.clock.now)
+        self.handler.challenge_sent(value, self.clock.now)
+        response = self.robot_handles(body)
+        self.assertIsNotNone(response)
+        self.assertEqual([(record_id, "home")], self.executor.calls)
+
     def test_stale_challenge_is_rejected(self):
         record_id = self.submit("stop")
         self.challenge()
@@ -269,7 +312,7 @@ class CommandFlowTest(unittest.TestCase):
         # Delivered after the challenge left the robot's 20 s lifetime.
         self.clock.advance(RobotCommandHandler.CHALLENGE_LIFETIME_S + 1)
         self.handler.poll(self.clock.now)
-        self.clock.advance(RobotCommandHandler.CHALLENGE_ROTATE_S)
+        self.clock.advance(RobotCommandHandler.CHALLENGE_BROADCAST_S)
         self.handler.poll(self.clock.now)
         response = self.robot_handles(body)
         self.assertEqual([], self.executor.calls)

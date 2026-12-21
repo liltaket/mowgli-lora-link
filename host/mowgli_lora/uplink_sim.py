@@ -3,7 +3,7 @@
 Counts how many base RTCM fragments the robot misses because it is
 transmitting, with and without the quiet-window rule in
 ``robot_control.UplinkWindow``. It is a model, not a radio measurement:
-airtime uses the SX126x formula, the base sends one packet at a time with a
+airtime uses the LoRa formula for the chosen modem profile, the base sends one packet at a time with a
 host turnaround gap, and an overlap in time always loses both packets.
 
 Run ``python -m host.mowgli_lora.uplink_sim`` for a one-hour JSON report.
@@ -20,12 +20,16 @@ from dataclasses import dataclass
 
 from tools.lora_usb import application
 from tools.lora_usb.airtime import RADIO_OVERHEAD_BYTES, LoRaPhy, rtcm_fragment_sizes
+from tools.lora_usb.profiles import (
+    BAND_P_PROFILE_ID,
+    PROFILE_PHY,
+    describe,
+    link_timing_for,
+)
 from tools.lora_usb.rf_budget import RTCM_SCENARIOS
 
 from .robot_control import UplinkWindow
 
-#: Band P candidate profile: 869.85 MHz, 250 kHz, SF5, CR4/5, 12-symbol preamble.
-BAND_P_PHY = LoRaPhy(spreading_factor=5, bandwidth_hz=250_000)
 EPOCH_S = 1.0
 BASE_GAP_S = (0.002, 0.020)
 ROBOT_GAP_S = 0.006
@@ -33,6 +37,7 @@ SOURCE_JITTER_S = 0.030
 TIMER_JITTER_S = 0.050
 TELEMETRY_PERIOD_S = 2.0
 CHALLENGE_PERIOD_S = 3.0
+POLL_S = 0.005
 COMMAND_PERIOD_S = 20.0
 
 
@@ -94,20 +99,23 @@ class _BasePacket:
     frame: int
     count: int
     raw: bytes
+    size: int
 
 
-def _airtime(application_bytes: int) -> float:
-    return BAND_P_PHY.time_on_air_s(application_bytes + RADIO_OVERHEAD_BYTES)
+def _airtime(phy: LoRaPhy, application_bytes: int) -> float:
+    return phy.time_on_air_s(application_bytes + RADIO_OVERHEAD_BYTES)
 
 
-def _base_schedule(epochs: int, rng: random.Random, profile: str, static_first: bool):
+def _base_schedule(
+    phy: LoRaPhy, epochs: int, rng: random.Random, profile: str, static_first: bool
+):
     # Frame content is irrelevant to timing; reuse two epoch templates.
     templates = {
         with_static: [
             (
                 raw,
                 [
-                    BAND_P_PHY.time_on_air_s(size)
+                    (size - RADIO_OVERHEAD_BYTES, phy.time_on_air_s(size))
                     for size in rtcm_fragment_sizes(len(raw))
                 ],
             )
@@ -122,11 +130,12 @@ def _base_schedule(epochs: int, rng: random.Random, profile: str, static_first: 
     now = 0.0
     for epoch in range(epochs):
         now = max(now, epoch * EPOCH_S + rng.uniform(0, SOURCE_JITTER_S))
-        for raw, durations in templates[epoch % 10 == 0]:
+        for raw, fragments in templates[epoch % 10 == 0]:
             frame_number += 1
-            for duration in durations:
+            for size, duration in fragments:
+                end = now + duration
                 packets.append(
-                    _BasePacket(now, now + duration, frame_number, len(durations), raw)
+                    _BasePacket(now, end, frame_number, len(fragments), raw, size)
                 )
                 now += duration + rng.uniform(*BASE_GAP_S)
     return packets
@@ -174,13 +183,19 @@ def simulate(
     window: bool = True,
     profile: str = "msm4-4c",
     static_first: bool = True,
+    modem_profile: int = BAND_P_PROFILE_ID,
+    loss: float = 0.0,
 ) -> dict[str, object]:
+    """``loss`` is the share of base packets a weak link loses at the robot."""
+    timing = link_timing_for(modem_profile)
+    phy = timing.phy
     rng = random.Random(seed)
-    base = _base_schedule(epochs, rng, profile, static_first)
+    loss_rng = random.Random(seed + 2)
+    base = _base_schedule(phy, epochs, rng, profile, static_first)
     base_starts = [packet.start for packet in base]
     base_intervals = [(packet.start, packet.end) for packet in base]
     offers = deque(_robot_offers(epochs * EPOCH_S, random.Random(seed + 1)))
-    gate = UplinkWindow()
+    gate = UplinkWindow(timing)
     robot: list[tuple[float, float]] = []
     robot_starts: list[float] = []
     pending: deque[tuple[float, str, int]] = deque()
@@ -199,7 +214,10 @@ def simulate(
                 stats["fragments_missed"] += 1
                 missed.add(packet.frame)
                 continue
-            gate.on_base_packet(packet.end)
+            if loss_rng.random() < loss:
+                missed.add(packet.frame)
+                continue
+            gate.on_base_packet(packet.end, packet.size)
             received[packet.frame] = received.get(packet.frame, 0) + 1
             if received[packet.frame] == packet.count and packet.frame not in missed:
                 gate.on_rtcm_frame(packet.raw, packet.end)
@@ -211,21 +229,16 @@ def simulate(
             now = max(now, offers[0][0])
         while offers and offers[0][0] <= now:
             pending.append(offers.popleft())
-        if window:
-            while True:
-                deliver_until(now)
-                if gate.is_open(now):
-                    break
-                # Nudge past float rounding so the quiet test can succeed.
-                candidates = [gate.last_rx_at + gate.quiet_s + 1e-9]
-                if next_rx < len(base):
-                    candidates.append(base[next_rx].end)
-                now = max(now, min(candidates))
         # ACKs jump ahead of telemetry and challenges that are already waiting.
         choice = next((i for i, item in enumerate(pending) if item[1] == "ack"), 0)
         ready, _kind, size = pending[choice]
         del pending[choice]
-        duration = _airtime(size)
+        if window:
+            deliver_until(now)
+            while not gate.is_open(now, size):
+                now += POLL_S
+                deliver_until(now)
+        duration = _airtime(phy, size)
         robot.append((now, now + duration))
         robot_starts.append(now)
         waits.append(now - ready)
@@ -242,11 +255,13 @@ def simulate(
         "static_first": static_first,
         "epochs": epochs,
         "seed": seed,
-        "phy": BAND_P_PHY.describe(),
-        "full_packet_ms": round(_airtime(application.MAX_FRAME_SIZE) * 1000, 2),
+        "modem_profile": describe(modem_profile),
+        "phy": phy.describe(),
+        "full_packet_ms": round(_airtime(phy, application.MAX_FRAME_SIZE) * 1000, 2),
         "base_airtime_fraction": round(busy / (epochs * EPOCH_S), 4),
         "base_fragments": len(base),
         "base_fragments_missed": stats["fragments_missed"],
+        "link_loss": loss,
         "rtcm_frames": frames,
         "rtcm_frames_lost": len(missed),
         "robot_packets": stats["robot_sent"],
@@ -260,7 +275,19 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--epochs", type=int, default=3600)
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--profile", choices=("msm4-4c", "msm7-4c"), default="msm4-4c")
+    parser.add_argument(
+        "--profile", choices=("msm4-4c", "msm4-2c-2f", "msm7-4c"), default="msm4-4c"
+    )
+    parser.add_argument(
+        "--modem-profile",
+        type=int,
+        choices=sorted(PROFILE_PHY),
+        default=BAND_P_PROFILE_ID,
+        help="radio profile the modems report",
+    )
+    parser.add_argument(
+        "--loss", type=float, default=0.0, help="share of base packets lost (0..1)"
+    )
     args = parser.parse_args(argv)
     report = [
         simulate(
@@ -269,6 +296,8 @@ def main(argv: list[str] | None = None) -> None:
             window=window,
             profile=args.profile,
             static_first=order,
+            modem_profile=args.modem_profile,
+            loss=args.loss,
         )
         for order in (True, False)
         for window in (False, True)

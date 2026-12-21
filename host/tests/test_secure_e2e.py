@@ -22,6 +22,7 @@ from host.mowgli_lora.control_ipc import LocalControlClient, LocalControlServer
 from host.mowgli_lora.metrics import Metrics
 from host.mowgli_lora.robot_control import RobotControl
 from host.mowgli_lora.service import BaseService, RobotService
+from host.mowgli_lora.uplink_sim import msm_epoch
 from host.tests.secure_support import Clock, PairedContextDirs, requires_aiocoap
 from host.tests.test_service_integration import (
     CaptureOutput,
@@ -29,6 +30,7 @@ from host.tests.test_service_integration import (
     SimulatedTransport,
 )
 from tools.lora_usb import application
+from tools.lora_usb.profiles import BAND_2G4_PROFILE_ID, link_timing_for
 
 HEADERS = {
     "Host": "127.0.0.1",
@@ -71,14 +73,60 @@ class RecordingRadio(SimulatedRadio):
         super().transmit(sender, sequence, payload)
 
 
+class HalfDuplexRadio(RecordingRadio):
+    """Packets take their real time on air; overlapping ones are both lost."""
+
+    HOST_GAP_S = 0.013
+
+    def __init__(self, clock, profile_id):
+        super().__init__()
+        self.clock, self.profile_id = clock, profile_id
+        self.timing = link_timing_for(profile_id)
+        self.on_air = []
+        self.collisions = 0
+
+    def connect(self, left, right):
+        super().connect(left, right)
+        left.profile_id = right.profile_id = self.profile_id
+
+    def transmit(self, sender, sequence, payload):
+        start = self.clock.now + self.HOST_GAP_S
+        packet = {
+            "sender": sender,
+            "sequence": sequence,
+            "payload": payload,
+            "start": start,
+            "end": start + self.timing.airtime_s(len(payload)),
+            "lost": False,
+        }
+        for other in self.on_air:
+            if start < other["end"] and other["start"] < packet["end"]:
+                self.collisions += 1
+                other["lost"] = packet["lost"] = True
+        self.on_air.append(packet)
+
+    def poll(self):
+        for packet in [p for p in self.on_air if p["end"] <= self.clock.now]:
+            self.on_air.remove(packet)
+            if packet["lost"]:
+                packet["sender"].outcomes.append((packet["sequence"], True))
+            else:
+                super().transmit(
+                    packet["sender"], packet["sequence"], packet["payload"]
+                )
+
+
 class SecureLinkHarness:
     STEP_S = 0.002
 
-    def __init__(self, dirs, socket_path):
+    def __init__(self, dirs, socket_path, *, profile_id=None):
         from host.mowgli_lora.secure import SecureContext
 
         self.clock = Clock(100.0)
-        self.radio = RecordingRadio()
+        self.timed = profile_id is not None
+        self.radio = (
+            HalfDuplexRadio(self.clock, profile_id) if self.timed else RecordingRadio()
+        )
         self.base_transport = SimulatedTransport(self.radio, 100)
         self.robot_transport = SimulatedTransport(self.radio, 200)
         self.radio.connect(self.base_transport, self.robot_transport)
@@ -147,12 +195,18 @@ class SecureLinkHarness:
             if now >= self.next_epoch_at:
                 self.epoch += 1
                 self.next_epoch_at += 1.0
-                for raw in application.synthetic_epoch(self.epoch):
+                for raw in (
+                    msm_epoch(self.epoch, profile="msm4-2c-2f")
+                    if self.timed
+                    else application.synthetic_epoch(self.epoch)
+                ):
                     self.expected_rtcm.append(raw)
                     self.base.ingest(raw, now=now)
             self.base.step(now)
             self.robot.step(now)
             self.adapter.poll(now)
+            if self.timed:
+                self.radio.poll()
             self.clock.advance(self.STEP_S)
 
     def api_call(self, method, path, body=b""):
@@ -267,6 +321,39 @@ class SecureEndToEndTest(unittest.TestCase):
         )
         self.assertGreaterEqual(result["telemetry_frames"], 5)
         self.assertIsNotNone(result["status"]["robot_link"]["last_rx_age_s"])
+
+    def test_2g4_lane_carries_everything_in_real_time(self):
+        """Corrections, commands, ACKs and telemetry at SF9/BW812 airtimes."""
+        dirs = PairedContextDirs()
+        self.addCleanup(dirs.cleanup)
+        with tempfile.TemporaryDirectory() as runtime:
+            harness = SecureLinkHarness(
+                dirs, Path(runtime) / "control.sock", profile_id=BAND_2G4_PROFILE_ID
+            )
+            self.addCleanup(harness.close)
+            harness.run(6.0)
+            records, expected_calls = [], []
+            # Submit at a different point of the epoch each time.
+            for index in range(8):
+                name = ("stop", "home")[index % 2]
+                records.append(harness.command(name))
+                expected_calls.append((records[-1], name))
+                harness.run(3.13)
+            harness.next_epoch_at = float("inf")
+            harness.run(1.0)
+            for record_id in records:
+                self.assertEqual(
+                    ("acked", "applied"), _state(harness.record(record_id))
+                )
+            self.assertEqual(expected_calls, harness.executor.calls)
+            delivered, sent = harness.output.frames, harness.expected_rtcm
+            self.assertGreaterEqual(len(delivered), 0.9 * len(sent))
+            self.assertTrue(set(delivered) <= set(sent))
+            self.assertEqual(
+                0, harness.metric(harness.base_metrics, "rtcm_fragments_dropped_stale")
+            )
+            telemetry = harness.metric(harness.base_metrics, "robot_telemetry_received")
+            self.assertGreaterEqual(telemetry, 10)
 
 
 def _state(record):

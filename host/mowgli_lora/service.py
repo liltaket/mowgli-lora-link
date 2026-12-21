@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import signal
 import socket
 import sys
@@ -22,6 +23,7 @@ from queue import Empty, Full, Queue
 from threading import Lock, Thread
 
 from tools.lora_usb import application
+from tools.lora_usb.profiles import link_timing_for
 
 from .config import ServiceConfig, load
 from .control_api import (
@@ -55,6 +57,7 @@ class BaseService:
         self.in_flight_command = None
         self.in_flight_final = False
         self.last_rtcm_frame_sent_at: float | None = None
+        self.robot_turn_until = -math.inf
         self.parser = RtcmStreamParser()
         self.ingress = IngressProcessor(config.rtcm_filter, metrics)
         self.queue: deque[RtcmFrame] = deque()
@@ -130,8 +133,10 @@ class BaseService:
         # fragment. Poll only when no application work was pending before this
         # tick; a diagnostic must not add latency to RTCM.
         payloads = self.transport.tick(diagnostics_idle=self.idle)
+        timing = link_timing_for(getattr(self.transport, "profile_id", None))
         if payloads:
             self._handle_robot_packets(payloads, now)
+            self.robot_turn_until = now + timing.uplink_turn_s
         self.ingress.tick(now)
         for sequence, completed in self.transport.take_tx_outcomes():
             if sequence != self.in_flight:
@@ -147,6 +152,7 @@ class BaseService:
                 if self.in_flight_final:
                     self.metrics.add("rtcm_frames_sent")
                     self.last_rtcm_frame_sent_at = now
+                    self.robot_turn_until = now + timing.uplink_turn_s
             elif completed is False:
                 self.fragments.clear()
                 self.metrics.add("rtcm_fragments_tx_failed")
@@ -169,6 +175,7 @@ class BaseService:
             self.queue.popleft()
             self.metrics.add("rtcm_frames_dropped_stale")
         if self.controller is not None:
+            self.controller.retry_offsets_s = timing.command_offsets_s
             self.controller.tick(now)
         if not self.transport.connected:
             self._update_queue_metrics(now)
@@ -191,9 +198,12 @@ class BaseService:
             self.controller is not None
             and self.in_flight is None
             and self.transport.ready_for_send
+            and (self.fragments or now >= self.robot_turn_until)
         ):
             # A due command goes ahead of the next RTCM fragment but never
-            # preempts a fragment that is already in flight.
+            # preempts a fragment that is already in flight. Between bursts it
+            # waits for the robot's turn, or it would collide with an ACK that
+            # the robot starts as soon as the burst ends.
             self._send_command(now)
         if self.in_flight is None and self.fragments and self.transport.ready_for_send:
             fragment, received_at = self.fragments[0]
@@ -449,8 +459,8 @@ class RobotService:
             payloads = self.transport.tick()
         else:
             payloads = self.transport.tick(diagnostics_idle=self.control.idle)
-            if payloads:
-                self.control.on_radio_packet(now)
+            for payload in payloads:
+                self.control.on_radio_packet(now, len(payload))
         for payload in payloads:
             try:
                 frame = application.decode(payload)

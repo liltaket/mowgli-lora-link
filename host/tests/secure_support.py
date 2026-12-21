@@ -47,3 +47,10 @@ class PairedContextDirs:
             if directory.is_dir():
                 os.chmod(directory, 0o700)
         self._tmp.cleanup()
+
+
+def simulate_crash(context):
+    """Drop a context without aiocoap's clean shutdown, as a killed process."""
+    inner, context._context = context._context, None
+    lock, inner.lockfile = inner.lockfile, None
+    lock.release()

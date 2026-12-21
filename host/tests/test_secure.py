@@ -10,6 +10,7 @@ from host.tests.secure_support import (
     PairedContextDirs,
     requires_aiocoap,
     requires_non_root,
+    simulate_crash,
 )
 from tools.lora_usb import application
 
@@ -23,13 +24,6 @@ def _write_private_json(path, document):
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w") as output:
         json.dump(document, output)
-
-
-def _simulate_crash(context):
-    """Drop a context without aiocoap's clean shutdown, as a killed process."""
-    inner, context._context = context._context, None
-    lock, inner.lockfile = inner.lockfile, None
-    lock.release()
 
 
 @requires_aiocoap
@@ -199,7 +193,7 @@ class SecureContextTest(unittest.TestCase):
             for _ in range(3)
         ]
         # aiocoap's reserved block on disk must cover numbers used before a crash.
-        _simulate_crash(self.base)
+        simulate_crash(self.base)
         self.base = self.open("base")
         raw, _ = self.request()
         self.assertGreater(self.robot.unprotect_request(raw).sequence_number, max(used))
@@ -210,7 +204,7 @@ class SecureContextTest(unittest.TestCase):
         old, _ = self.request()
         self.robot.unprotect_request(old)
         # The replay window on disk was never brought up to date.
-        _simulate_crash(self.robot)
+        simulate_crash(self.robot)
         self.robot = self.open("robot")
         new_challenge = bytes.fromhex("8899aabbccddeeff")
         self.robot.set_echo_recovery(new_challenge)

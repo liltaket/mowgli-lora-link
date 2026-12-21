@@ -24,10 +24,24 @@ class UplinkSimulationTest(unittest.TestCase):
         self.assertAlmostEqual(0.359, first["base_airtime_fraction"], places=2)
         self.assertEqual(first["base_fragments"], windowed["base_fragments"])
         self.assertEqual(first["robot_packets"], windowed["robot_packets"])
-        self.assertLess(
-            windowed["base_fragments_missed"] * 3, first["base_fragments_missed"]
-        )
+        self.assertGreater(first["base_fragments_missed"], 50)
+        self.assertLess(windowed["base_fragments_missed"], 5)
         self.assertLess(windowed["robot_wait_ms_max"], 1000)
+
+    def test_2g4_lane_carries_uplink_beside_its_corrections(self):
+        lane = {"epochs": 300, "seed": 4, "modem_profile": 5, "profile": "msm4-2c-2f"}
+        clean = simulate(**lane)
+        self.assertAlmostEqual(0.352, clean["base_airtime_fraction"], places=2)
+        self.assertGreater(clean["robot_packets"], 250)
+        self.assertLess(clean["base_fragments_missed"], 5)
+        self.assertLess(clean["robot_packets_collided"], 5)
+        self.assertLess(clean["robot_wait_ms_max"], 1000)
+        # At 10 % packet loss the prediction still removes most collisions.
+        weak = simulate(**lane, loss=0.1)
+        blind = simulate(**lane, loss=0.1, window=False)
+        self.assertLess(
+            weak["base_fragments_missed"] * 2, blind["base_fragments_missed"]
+        )
 
 
 if __name__ == "__main__":

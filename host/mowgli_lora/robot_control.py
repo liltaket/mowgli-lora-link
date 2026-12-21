@@ -3,14 +3,25 @@
 The link is half-duplex. The robot therefore transmits only in the quiet
 window after the base's RTCM burst: once a received fragment completes an MSM
 frame whose multiple-message bit is 0, or once no base packet has arrived for
-120 ms. ACKs go first, then a due challenge, then the latest telemetry sample.
+longer than one packet takes on the modem's radio profile
+(``profiles.LinkTiming``, 120 ms at SF5/BW250). It also keeps clear of the next
+burst, whose start it predicts from the previous ones, because it cannot hear a
+packet that has only begun. ACKs go first, then a due challenge, then the
+latest telemetry sample.
 """
 
 from __future__ import annotations
 
 import math
+import statistics
+from collections import deque
 
 from tools.lora_usb import application
+from tools.lora_usb.profiles import (
+    DEFAULT_LINK_TIMING,
+    LinkTiming,
+    link_timing_for,
+)
 
 from .metrics import Metrics
 from .rtcm import parse_msm_header
@@ -33,26 +44,69 @@ def msm_multiple_message_bit(raw: bytes) -> int | None:
 
 
 class UplinkWindow:
-    QUIET_S = 0.120
+    #: Allowance for jitter in the base's burst start: receiver output and hosts.
+    GUARD_S = 0.050
+    #: Burst starts are trusted for this many epochs after the last complete one.
+    PREDICT_EPOCHS = 5
 
-    def __init__(self, quiet_s: float = QUIET_S) -> None:
-        self.quiet_s = quiet_s
+    def __init__(self, timing: LinkTiming = DEFAULT_LINK_TIMING) -> None:
+        self.timing = timing
         self.last_rx_at: float | None = None
         self.burst_end_at: float | None = None
+        self._burst_start: float | None = None
+        self._epoch_start: float | None = None
+        # The median of five ignores an epoch whose first packet was lost.
+        self._intervals: deque[float] = deque(maxlen=5)
 
-    def on_base_packet(self, now: float) -> None:
+    def on_base_packet(self, now: float, size: int) -> None:
+        """A base packet of ``size`` application bytes has just been received."""
+        start = now - self.timing.airtime_s(size)
+        if self._burst_over(start):
+            self._burst_start = start
         self.last_rx_at = now
 
     def on_rtcm_frame(self, raw: bytes, now: float) -> None:
-        if msm_multiple_message_bit(raw) == 0:
-            self.burst_end_at = now
+        if msm_multiple_message_bit(raw) != 0:
+            return
+        self.burst_end_at = now
+        if self._burst_start is not None:
+            if self._epoch_start is not None:
+                self._intervals.append(self._burst_start - self._epoch_start)
+            self._epoch_start, self._burst_start = self._burst_start, None
 
-    def is_open(self, now: float) -> bool:
+    def _burst_over(self, now: float) -> bool:
         if self.last_rx_at is None:
             return True
         if self.burst_end_at is not None and self.burst_end_at >= self.last_rx_at:
             return True
-        return now - self.last_rx_at >= self.quiet_s
+        return now - self.last_rx_at >= self.timing.uplink_quiet_s
+
+    def _next_burst_near(self, now: float, size: int) -> bool:
+        if len(self._intervals) < 3:
+            return False
+        interval = statistics.median(self._intervals)
+        since = now - self._epoch_start
+        if since > self.PREDICT_EPOCHS * interval:
+            return False
+        phase = since % interval
+        if phase > interval - self.timing.airtime_s(size) - self.GUARD_S:
+            return True
+        # An expected burst has begun but its first packet has not been heard.
+        return self.last_rx_at < now - phase and (
+            phase < self.timing.uplink_quiet_s + self.GUARD_S
+        )
+
+    def is_open(self, now: float, size: int) -> bool:
+        """Whether a packet of ``size`` application bytes may start now."""
+        if not self._burst_over(now):
+            return False
+        # Right after a burst there is always room, however long bursts are.
+        if self.burst_end_at is not None and (
+            self.burst_end_at >= self.last_rx_at
+            and now - self.burst_end_at < self.timing.uplink_quiet_s
+        ):
+            return True
+        return not self._next_burst_near(now, size)
 
 
 class RobotControl:
@@ -77,9 +131,16 @@ class RobotControl:
         self.in_flight: tuple[int, str] | None = None
         self._next_telemetry = -math.inf
         self._deferring = False
+        self._profile_id: int | None = None
 
-    def on_radio_packet(self, now: float) -> None:
-        self.window.on_base_packet(now)
+    def _follow_profile(self) -> None:
+        profile_id = getattr(self.transport, "profile_id", None)
+        if profile_id is not None and profile_id != self._profile_id:
+            self._profile_id = profile_id
+            self.window.timing = link_timing_for(profile_id)
+
+    def on_radio_packet(self, now: float, size: int) -> None:
+        self.window.on_base_packet(now, size)
 
     def on_rtcm_frame(self, raw: bytes, now: float) -> None:
         self.window.on_rtcm_frame(raw, now)
@@ -124,6 +185,7 @@ class RobotControl:
         return None
 
     def poll(self, now: float) -> None:
+        self._follow_profile()
         if self.local is not None:
             self.local.poll(now)
         if self.handler is not None:
@@ -144,13 +206,14 @@ class RobotControl:
         packet = self._next_packet(now)
         if packet is None:
             return
-        if not self.window.is_open(now):
+        typ, body, kind, age_ms = packet
+        size = application.HEADER_SIZE + len(body) + application.CRC_SIZE
+        if not self.window.is_open(now, size):
             if not self._deferring:
                 self._deferring = True
                 self.metrics.add("uplink_window_deferrals")
             return
         self._deferring = False
-        typ, body, kind, age_ms = packet
         self.message_id = 1 if self.message_id == 0xFFFFFFFF else self.message_id + 1
         encoded = application.encode(
             application.Frame(typ, self.session, self.message_id, age_ms, body)

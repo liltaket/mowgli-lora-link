@@ -149,10 +149,11 @@ valid_for_ms:u16    remaining lifetime when queued
 flags:u8            bit 0 commands ready, bit 1 executor connected
 ```
 
-The robot rotates the value every 10 s and accepts the current and previous
-value for at most 20 s after creation. It broadcasts the current value every
-3 s and immediately after rotation, only while authenticated commands are
-enabled and its OSCORE context is usable. A challenge proves nothing by
+The robot broadcasts a challenge every 3 s, each time with a new value, only
+while authenticated commands are enabled and its OSCORE context is usable. It
+accepts any transmitted value for at most 20 s after creation. A value is never
+repeated: expiry counts from its transmission, so a base that heard only a
+repeat would have its commands expire early. A challenge proves nothing by
 itself: the base copies `value` into the OSCORE-protected Echo option and
 `target` into the protected command, and the robot accepts a command only if
 both match its own state.
@@ -198,8 +199,8 @@ MowgliNext `HighLevelControl` values 8 (stop), 2 (home) and 1 (start).
 Robot processing order, all before any side effect:
 
 1. OSCORE verification: tag, key, replay window. After unclean loss of the
-   replay window, aiocoap accepts a request only if its Echo equals the
-   current challenge. Failures are dropped silently and counted.
+   replay window, a request is accepted only if its Echo equals a live
+   challenge. Failures are dropped silently and counted.
 2. Strict plaintext decoding.
 3. The peer sequence number is persisted as a high-water mark; a number at or
    below it is dropped as counter rollback.
@@ -214,7 +215,8 @@ handed the challenge to its modem. Because the base measures `issued_ms` from
 its first reception, network delay makes the deadline earlier, never later.
 
 The base sends one command at a time with at most three attempts, at 0, 300
-and 700 ms after the first. Each attempt uses a new USB request sequence, a
+and 700 ms after the first at SF5/BW250. The times scale with the robot's quiet
+time below on slower profiles (0, 562 and 1,311 ms at SF9/BW812). Each attempt uses a new USB request sequence, a
 new application message ID, a new CoAP token and a new OSCORE sequence
 number, with the same plaintext. A command issued while another is still
 waiting to be transmitted replaces it (`failed`, result `superseded`).
@@ -302,13 +304,19 @@ actual triple-band base emits the same distribution.
 
 The base chooses one packet at a time: a due command attempt goes ahead of the
 next RTCM fragment, but never preempts a fragment that is already in flight.
-RTCM is otherwise unchanged.
+RTCM is otherwise unchanged. After the last fragment of a burst, and after each
+robot packet, commands wait long enough for the robot to transmit one packet
+(80 ms at SF5/BW250, 130 ms at SF9/BW812); RTCM never waits.
 
 The robot transmits only in an uplink window, because the link is
 half-duplex and the base is busy with RTCM for part of every epoch. The
 window opens when a received RTCM frame completes an MSM message whose
 multiple-message bit (DF393) is 0, which marks the last MSM of an epoch, or
-after 120 ms without any base packet. Within the window the order is:
+after a quiet time without any base packet. The quiet time exceeds the longest
+packet of the modem's profile: 120 ms at SF5/BW250, 156 ms at SF6/BW250, 174 ms
+at SF5/BW125 and 225 ms at SF9/BW812. Once it has seen four complete epochs, the
+robot also predicts the next burst and starts no packet that would run into it,
+except directly after a burst. Within the window the order is:
 
 1. authenticated ACK;
 2. due challenge;
@@ -322,16 +330,18 @@ assessment's MSM4 profile (`msm4-4c`, 35.9% base airtime) and seed 1:
 | Run | Base fragments missed | RTCM frames lost | Robot packets lost | Robot wait mean / max |
 | --- | ---: | ---: | ---: | ---: |
 | no window | 1,321 / 25,920 (5.1%) | 1,267 / 15,120 | 1,201 / 3,180 | 0.1 / 24 ms |
-| window | 260 / 25,920 (1.0%) | 233 / 15,120 | 233 / 3,180 | 63 / 481 ms |
+| window | 0 / 25,920 | 0 / 15,120 | 0 / 3,180 | 113 / 540 ms |
 | no window, static messages after MSM | 1,322 | 1,268 | 1,201 | 0.1 / 24 ms |
-| window, static messages after MSM | 363 | 335 | 332 | 62 / 378 ms |
+| window, static messages after MSM | 115 | 115 | 113 | 112 / 535 ms |
 
 Seeds 2 and 3 give 1,394 and 2,069 missed fragments without the window and
-269 and 396 with it. With the synthetic MSM7 load (62% airtime) the figures
-are 2,582 and 278 of 43,920. The remaining losses come from the 120 ms quiet
-rule: a robot packet sent late in an idle period can overlap the start of the
-next epoch. Static messages (1005, 1230) sent after the last MSM also arrive
-inside the window. This is a timing model, not a radio measurement.
+none with it. With the synthetic MSM7 load (62% airtime) the figures are 2,582
+and 0 of 43,920. On profile 5 with its two-constellation corrections
+(`--modem-profile 5 --profile msm4-2c-2f`) they are 1,310 and 1 of 7,920.
+Static messages (1005, 1230) sent after the last MSM arrive inside the window.
+Link loss hides burst ends and weakens the prediction: with 10% (`--loss 0.1`)
+the robot's own transmissions cost 305 fragments on profile 2 and 256 on
+profile 5. This is a timing model, not a radio measurement.
 
 At SF5/BW500/CR4/5 with a 12-symbol preamble (the retired bench profile), the
 nominal RTCM plus 2 Hz telemetry profile consumes roughly 33% of RF airtime

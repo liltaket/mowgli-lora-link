@@ -552,8 +552,8 @@ class WindowControl:
         self.window = UplinkWindow()
         self.frames = []
 
-    def on_radio_packet(self, now):
-        self.window.on_base_packet(now)
+    def on_radio_packet(self, now, size):
+        self.window.on_base_packet(now, size)
 
     def on_frame(self, frame, now):
         return False
@@ -641,7 +641,7 @@ class RobotServiceGateTest(unittest.TestCase):
         self.assertEqual([frames[0]], [raw for step in published for raw in step])
         self.assertEqual([frames[0], frames[1], frames[3], frames[4]], control.frames)
         self.assertEqual(10.0 + 0.01 * (len(payloads) - 1), control.window.burst_end_at)
-        self.assertTrue(control.window.is_open(control.window.burst_end_at))
+        self.assertTrue(control.window.is_open(control.window.burst_end_at, 60))
         self.assertEqual(1, values["rtcm_epoch_gate_epochs_dropped_gap"])
 
 
