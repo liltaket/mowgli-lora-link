@@ -214,6 +214,12 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(ProtocolError, "duty-cycle"):
             check_bench_profile("base", 4, allow_legacy=True)
 
+    def test_2g4_profile_has_no_duty_limit(self):
+        self.assertEqual(PROFILE_G_SF9_BW812, 5)
+        self.assertEqual(PROFILE_NAMES[5], "G_SF9_BW812")
+        self.assertNotIn(5, DUTY_LIMITED_PROFILES)
+        check_bench_profile("base", 5)
+
     def test_firmware_declares_the_same_protocol_constants(self):
         source = FIRMWARE.read_text()
         for pattern in (
@@ -223,6 +229,7 @@ class ProtocolTests(unittest.TestCase):
             r"RADIO_CONFIG_LEN = 20, AIRTIME_LEN = 48;",
             r"E_RADIO = 8, E_AIRTIME = 9;",
             r"MOWGLI_LORA_PROFILE_ID == 4\n// O_SF5_BW125",
+            r"MOWGLI_LORA_PROFILE_ID == 5\n// G_SF9_BW812",
         ):
             self.assertRegex(source, pattern)
         self.assertEqual((AIRTIME_SIZE, AIRTIME_LEDGER_SIZE), (36, 48))

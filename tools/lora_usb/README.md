@@ -29,7 +29,7 @@ automatically resend it.
 
 Each physical tool (`bench`, `mixed_bench --mode physical`, and
 `mowgli_lora.service_bench`) prints both modems' radio profile and refuses
-anything but the band-P profiles 2 and 3. Modems still running the retired
+anything but profiles 2, 3 and 5. Modems still running the retired
 868.3 MHz firmware report profile 1; pass `--allow-legacy-profile` only for a
 short bounded bench run on them, since continuous use there is not lawful.
 
@@ -130,7 +130,7 @@ is already inside the e.r.p. limit. See
 full RTCM fragment) and logs per-packet time, sequence, RSSI, SNR and size on
 the receiving side, with rolling PER, RSSI/SNR percentiles, the noise floor
 (RSSI minus SNR) and the longest loss burst. It transmits only when the modem
-reports band-P profile 2 or 3 and always needs an explicit `--duration-s`;
+reports profile 2, 3 or 5 and always needs an explicit `--duration-s`;
 profile 1 needs `--allow-legacy-profile` and is limited to 60 s.
 
 ```sh

@@ -10,14 +10,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from tools.lora_usb.airtime import LoRaPhy
+from tools.lora_usb.airtime import FIRMWARE_PHY_2G4, LoRaPhy
 from tools.lora_usb.rf_budget import BANDS_SE, Emission, bands_for, mw_to_dbm
 
 from .propagation import DIPOLE_GAIN_DBI, Antenna, collinear_elements
+from .receiver import RADIOS
 from .traffic import DIETS, mean_airtime_fraction
 
 BAND_P_HZ = 869.85e6
 BAND_O_HZ = 869.525e6
+BAND_2G4_HZ = 2482.3e6
 #: Assumed feed loss of a base antenna on a short mast (dipole options).
 BASE_CABLE_DB = 0.5
 #: Collinear of 5.9 dBd with 1 dB of cable, as in RANGE_OPTIONS.md.
@@ -44,6 +46,8 @@ class RadioOption:
     governor_target: float | None = None
     static_interval_s: float = 10.0
     telemetry_interval_s: float = 2.0
+    #: Transceiver at both ends, a key of ``receiver.RADIOS``.
+    radio: str = "sx1262"
 
     def __post_init__(self) -> None:
         if self.diet not in DIETS:
@@ -52,6 +56,9 @@ class RadioOption:
             raise ValueError("intervals must be positive")
         if self.telemetry_interval_s < 0:
             raise ValueError("telemetry interval must be non-negative (0 = off)")
+        if self.radio not in RADIOS:
+            raise ValueError(f"unknown radio {self.radio!r}; choose {sorted(RADIOS)}")
+        max_conducted = RADIOS[self.radio].max_conducted_dbm
         band = next((b for b in BANDS_SE if b.key == self.band), None)
         if band is None:
             raise ValueError(f"unknown band {self.band!r}")
@@ -77,10 +84,11 @@ class RadioOption:
                     f"option {self.name}: {side} e.r.p. {erp:.2f} dBm exceeds band "
                     f"{self.band}'s {band.max_erp_mw:g} mW"
                 )
-            if conducted > 22.0 + 1e-6:
+            if conducted > max_conducted + 1e-6:
                 raise ValueError(
                     f"option {self.name}: {side} needs {conducted:.1f} dBm "
-                    "conducted; the SX1262 delivers at most +22 dBm"
+                    f"conducted; {self.radio} delivers at most "
+                    f"{max_conducted:+g} dBm"
                 )
         if band.duty_cycle is not None and (
             self.duty_limit is None or self.duty_limit > band.duty_cycle
@@ -93,6 +101,10 @@ class RadioOption:
             target = self.governor_target or self.duty_limit
             if target > self.duty_limit:
                 raise ValueError("governor target exceeds the duty-cycle limit")
+
+    @property
+    def radio_noise_figure_db(self) -> float:
+        return RADIOS[self.radio].noise_figure_db(self.phy)
 
     @property
     def base_airtime_fraction(self) -> float:
@@ -124,6 +136,8 @@ ANTENNAS: dict[str, Antenna] = {
 
 _P_ERP = mw_to_dbm(5)
 _O_DIPOLE_ERP = mw_to_dbm(141)
+#: 25 mW e.i.r.p.
+_G_ERP = mw_to_dbm(25) - DIPOLE_GAIN_DBI
 #: +22 dBm conducted - 1 dB cable + 5.9 dBd = 26.9 dBm (490 mW), within 500 mW.
 _O_MAX_ERP = min(mw_to_dbm(500), 22.0 - COLLINEAR_CABLE_DB + 5.9)
 
@@ -162,6 +176,23 @@ def _o(name, description, collinear, interval, diet) -> RadioOption:
     )
 
 
+def _g(name, description, interval, diet) -> RadioOption:
+    return RadioOption(
+        name,
+        description,
+        "2G4",
+        BAND_2G4_HZ,
+        FIRMWARE_PHY_2G4,
+        interval,
+        diet,
+        _G_ERP,
+        _dipole(BASE_CABLE_DB),
+        _G_ERP,
+        _dipole(),
+        radio="sx1280_fem",
+    )
+
+
 _BUILTIN = (
     _p("p-today", "band P 5 mW, SF5/BW250, full MSM4 every 1 s", 5, 250_000, 1, "full"),
     _p("p-sf7-d2", "band P 5 mW, SF7/BW125, D2 every 2 s", 7, 125_000, 2, "D2"),
@@ -175,6 +206,8 @@ _BUILTIN = (
     _o("o500-d2-5s", "band O 500 mW collinear, SF5/BW125, D2 every 5 s", True, 5, "D2"),
     _o("o500-d3-3s", "band O 500 mW collinear, SF5/BW125, D3 every 3 s", True, 3, "D3"),
     _o("o500-d4-3s", "band O 500 mW collinear, SF5/BW125, D4 every 3 s", True, 3, "D4"),
+    _g("g25-d3-1s", "2.4 GHz 25 mW e.i.r.p., SF9/BW812, D3 every 1 s", 1, "D3"),
+    _g("g25-d1-2s", "2.4 GHz 25 mW e.i.r.p., SF9/BW812, D1 every 2 s", 2, "D1"),
 )
 
 OPTIONS: dict[str, RadioOption] = {option.name: option for option in _BUILTIN}

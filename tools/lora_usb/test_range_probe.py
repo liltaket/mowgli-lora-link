@@ -256,8 +256,8 @@ class TrackTests(unittest.TestCase):
 
 
 class SafetyGateTests(unittest.TestCase):
-    def test_band_p_profiles_may_transmit(self):
-        for profile in (2, 3):
+    def test_profiles_without_airtime_budget_may_transmit(self):
+        for profile in (2, 3, 5):
             check_transmit_allowed(profile, 3600.0, False)
 
     def test_legacy_profile_needs_the_flag_and_is_short(self):

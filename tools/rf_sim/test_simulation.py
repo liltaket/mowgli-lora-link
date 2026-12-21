@@ -6,6 +6,7 @@ import math
 import random
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from .cli import main
@@ -175,6 +176,20 @@ class Simulation(unittest.TestCase):
         self.assertAlmostEqual(saving, 9.5)
         self.assertLess(lna, 4.0)
         self.assertAlmostEqual(friis_noise_figure_db([(3.0, -3.0), (6.5, 0)]), 9.5)
+
+    def test_2g4_option_uses_its_own_radio(self):
+        option = OPTIONS["g25-d3-1s"]
+        chip = replace(option, radio="sx1280", base_erp_dbm=9.0, robot_erp_dbm=9.0)
+        self.assertLess(option.radio_noise_figure_db, chip.radio_noise_figure_db - 2.0)
+        with self.assertRaisesRegex(ValueError, "2G4's"):
+            replace(option, robot_erp_dbm=option.robot_erp_dbm + 0.1)
+        # The chip alone stops at 12.5 dBm; the front end reaches further.
+        with self.assertRaisesRegex(ValueError, "delivers at most"):
+            replace(
+                option,
+                radio="sx1280",
+                base_antenna=replace(option.base_antenna, cable_loss_db=2.0),
+            )
 
     def test_age_segments(self):
         stats = AgeStats()

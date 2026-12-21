@@ -42,7 +42,9 @@ The default firmware is built for Swedish SRD band P (PTSFS 2025:1 section
 listen-before-talk requirement, occupied bandwidth at most 300 kHz. An opt-in
 image targets band O instead (section 146): 869.40-869.65 MHz, at most 500 mW
 e.r.p. (26.99 dBm), duty cycle at most 10 %, occupied bandwidth at most
-250 kHz. Both boards still run one identical image per profile. The design
+250 kHz. A third image is for other boards and 2.4 GHz (section 186):
+2400-2483.5 MHz, at most 25 mW e.i.r.p., with no airtime or access rule.
+Both boards still run one identical image per profile. The design
 targets these conditions; nothing has been measured and no compliance is
 claimed. See [RF_COMPLIANCE_ASSESSMENT.md](RF_COMPLIANCE_ASSESSMENT.md).
 
@@ -52,9 +54,10 @@ claimed. See [RF_COMPLIANCE_ASSESSMENT.md](RF_COMPLIANCE_ASSESSMENT.md).
 | 2 | `P_SF5_BW250` | `modem` (default) | 869.850 MHz | 250 kHz | 5 | 59.7 ms |
 | 3 | `P_SF6_BW250` | `modem_range` | 869.850 MHz | 250 kHz | 6 | 101.4 ms |
 | 4 | `O_SF5_BW125` | `modem_band_o` (opt-in) | 869.525 MHz | 125 kHz | 5 | 119.4 ms |
+| 5 | `G_SF9_BW812` | `modem_2g4` (opt-in, SX1280 board) | 2482.3 MHz | 812.5 kHz | 9 | 169.7 ms |
 
 Common parameters: coding rate 4/5, 12-symbol preamble, RadioLib private sync
-word, PHY CRC on, DIO2 RF switch, TCXO 1.8 V, SX1262 Rx boosted gain (register
+word and PHY CRC on; on the SX1262 also DIO2 RF switch, TCXO 1.8 V, SX1262 Rx boosted gain (register
 0x08AC = 0x96 instead of the power-saving reset value 0x94; its sensitivity
 gain is not measured on this board). Profile 1 is reserved: modems
 still flashed with the old firmware report it, hosts refuse it by default, and
@@ -120,6 +123,37 @@ Declare the antenna gain you actually have; the build cannot check it. The
 flags and the computed e.r.p. are reported by the modem (`GET_RADIO_CONFIG`)
 and by the host as `radio_erp_cdbm`, so the compiled values can be audited
 without a debugger.
+
+### The 2.4 GHz board and its build flags
+
+The SX1262 boards cannot tune to 2.4 GHz. `modem_2g4` is for two LilyGO T3-S3
+V1.2/V1.3 boards in the **SX1280PA** version (ESP32-S3, SX1280 and a CB2401
+power and low-noise amplifier), each with a 2.4 GHz antenna. The SX1262, SX1276
+and plain SX1280 versions of the board look alike; this image is wrong for them.
+
+| Signal | GPIO | Signal | GPIO |
+| --- | ---: | --- | ---: |
+| SCK | 5 | DIO1 | 9 |
+| MISO | 3 | BUSY | 36 |
+| MOSI | 6 | Amplifier TX enable | 10 |
+| CS | 7 | Amplifier RX enable | 21 |
+| RESET | 8 | | |
+
+`MOWGLI_LORA_TX_POWER_DBM` is the power at the antenna connector, after the
+amplifier. The guard is `power*100 + gain - loss <= 1397` (25 mW e.i.r.p. =
+13.98 dBm). The default +11 dBm into 2.15 dBi gives 13.15 dBm, about 21 mW.
+
+| Power setting | Antenna | Cable loss | e.i.r.p. | Build |
+| ---: | ---: | ---: | ---: | --- |
+| +11 dBm | 2.15 dBi | 0 dB | 13.15 dBm = 21 mW | passes (default) |
+| +12 dBm | 2.15 dBi | 0 dB | 14.15 dBm | rejected |
+| +8 dBm | 5.0 dBi | 0 dB | 13.0 dBm = 20 mW | passes |
+
+The firmware sets the SX1280 to this power minus `MOWGLI_LORA_FEM_TX_GAIN_DB`,
+by default 25 dB, the amplifier's data sheet figure. LilyGO states 22 dB. The
+higher figure is assumed so that an error lowers the power. Measure the output
+at the connector and set the flag to the real gain. The build rejects settings
+above +2 dBm from the chip, because more than +5 dBm destroys the amplifier.
 
 ### Band O build flags
 

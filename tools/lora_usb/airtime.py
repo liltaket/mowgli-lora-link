@@ -1,4 +1,4 @@
-"""Exact SX126x LoRa time-on-air for this link's framing.
+"""Exact LoRa time-on-air for this link's framing.
 
 The formula is the Semtech SX1261/2 datasheet time-on-air expression (rev 2.1,
 section 6.1.4), which RadioLib 7.x also implements.  It is a calculation of the
@@ -95,6 +95,9 @@ FIRMWARE_PHY = LoRaPhy(spreading_factor=5, bandwidth_hz=250_000)
 FIRMWARE_PHY_RANGE = LoRaPhy(spreading_factor=6, bandwidth_hz=250_000)
 #: Profile 4 (`modem_band_o` env, `O_SF5_BW125`): band O, 869.525 MHz.
 FIRMWARE_PHY_BAND_O = LoRaPhy(spreading_factor=5, bandwidth_hz=125_000)
+#: Profile 5 (`modem_2g4` env, `G_SF9_BW812`): 2.4 GHz, 2482.3 MHz, SX1280.
+#: The SX1280 datasheet's time-on-air expression is the same up to SF10.
+FIRMWARE_PHY_2G4 = LoRaPhy(spreading_factor=9, bandwidth_hz=812_500)
 #: Retired profile 1 (868.3 MHz bench profile, SF5/BW500); no longer built.
 LEGACY_BENCH_PHY = LoRaPhy(spreading_factor=5, bandwidth_hz=500_000)
 #: Profile used before PR #2; earlier recorded airtime estimates used it.

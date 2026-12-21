@@ -27,7 +27,8 @@ CAP_RX_METRICS = 1 << 1
 CAP_LOCAL_TX_RESULT = 1 << 2
 #: Historical 868.3 MHz bench profile (profile id 1). Not set by band-P builds.
 CAP_BENCH_PROFILE = 1 << 3
-#: The build targets a regulated band (band P, 5 mW e.r.p.), not a bench profile.
+#: The build targets a licence-exempt band within its power limit (band P, band O
+#: or 2.4 GHz), not a bench profile.
 CAP_REGULATED_PROFILE = 1 << 4
 #: The modem answers GET_RADIO_CONFIG.
 CAP_RADIO_CONFIG = 1 << 5
@@ -40,11 +41,14 @@ PROFILE_P_SF5_BW250 = 2
 PROFILE_P_SF6_BW250 = 3
 #: Opt-in band O lane (869.525 MHz, 500 mW e.r.p., at most 10 % airtime).
 PROFILE_O_SF5_BW125 = 4
+#: Opt-in 2.4 GHz lane (2482.3 MHz, 25 mW e.i.r.p., no duty-cycle limit).
+PROFILE_G_SF9_BW812 = 5
 PROFILE_NAMES = {
     PROFILE_LEGACY_BENCH: "legacy_868.3_bench",
     PROFILE_P_SF5_BW250: "P_SF5_BW250",
     PROFILE_P_SF6_BW250: "P_SF6_BW250",
     PROFILE_O_SF5_BW125: "O_SF5_BW125",
+    PROFILE_G_SF9_BW812: "G_SF9_BW812",
 }
 #: Profiles whose band has a duty-cycle limit. A modem reporting one of them
 #: must also advertise CAP_AIRTIME_GOVERNOR before a host transmits on it.
@@ -63,7 +67,9 @@ LEDGER_RESTORED = 1
 #: warm-up.
 LEDGER_REJECTED = 2
 #: Profiles the bench tools accept; the legacy bench profile needs an override.
-BENCH_ALLOWED_PROFILES = frozenset({PROFILE_P_SF5_BW250, PROFILE_P_SF6_BW250})
+BENCH_ALLOWED_PROFILES = frozenset(
+    {PROFILE_P_SF5_BW250, PROFILE_P_SF6_BW250, PROFILE_G_SF9_BW812}
+)
 
 
 class ProtocolError(ValueError):

@@ -29,6 +29,7 @@ from functools import cache
 from itertools import pairwise
 
 from tools.lora_usb.airtime import TELEMETRY_AIR_BYTES
+from tools.lora_usb.profiles import link_timing
 
 from . import propagation as prop
 from .fading import FadingProcess, ShadowField
@@ -39,7 +40,6 @@ from .receiver import ReceiverSetup, db_to_lin, lin_to_db, noise_dbm
 from .scenario import Scenario
 from .terrain import terrain_path
 from .traffic import (
-    QUIET_S,
     ROBOT_GAP_S,
     DutyCycleGovernor,
     Epoch,
@@ -357,14 +357,22 @@ class _Simulator:
         self.noise_robot_mw = db_to_lin(
             noise_dbm(
                 bw,
-                rx.system_noise_figure_db(option.robot_antenna.cable_loss_db, True),
+                rx.system_noise_figure_db(
+                    option.robot_antenna.cable_loss_db,
+                    True,
+                    option.radio_noise_figure_db,
+                ),
                 fa,
             )
         )
         self.noise_base_mw = db_to_lin(
             noise_dbm(
                 bw,
-                rx.system_noise_figure_db(option.base_antenna.cable_loss_db, False),
+                rx.system_noise_figure_db(
+                    option.base_antenna.cable_loss_db,
+                    False,
+                    option.radio_noise_figure_db,
+                ),
                 fa,
             )
         )
@@ -406,6 +414,7 @@ class _Simulator:
             if option.duty_limit is not None
             else None
         )
+        quiet_s = link_timing(option.phy).uplink_quiet_s
         tele_interval = option.telemetry_interval_s
         next_tele = start if tele_interval > 0 else math.inf
         arrivals: list[tuple[float, float]] = []
@@ -463,7 +472,7 @@ class _Simulator:
                     tally.epochs_complete += complete
                 if complete:
                     arrivals.append((burst_end, epoch.time))
-                window_open = burst_end + (ROBOT_GAP_S if heard_end else QUIET_S)
+                window_open = burst_end + (ROBOT_GAP_S if heard_end else quiet_s)
             # Telemetry: due samples wait for the quiet window after a burst.
             next_epoch = epoch.time + option.interval_s
             while next_tele < next_epoch:
@@ -667,7 +676,7 @@ def simulate(
             "noise_robot_dbm": lin_to_db(engine.noise_robot_mw),
             "noise_base_dbm": lin_to_db(engine.noise_base_mw),
             "robot_nf_db": receiver.system_noise_figure_db(
-                option.robot_antenna.cable_loss_db, True
+                option.robot_antenna.cable_loss_db, True, option.radio_noise_figure_db
             ),
         },
     )

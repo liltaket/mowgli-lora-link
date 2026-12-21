@@ -33,7 +33,7 @@ PI_UARTS = ("/dev/serial0",)
 #: (vid, pid or None) -> (role, description).  Role is "modem", "gnss" or
 #: "bridge" (a USB-UART chip: often a UM98x board, sometimes something else).
 USB_IDS: dict[tuple[int, int | None], tuple[str, str]] = {
-    (0x303A, 0x1001): ("modem", "Espressif USB serial/JTAG (XIAO ESP32-S3 modem?)"),
+    (0x303A, 0x1001): ("modem", "Espressif USB serial/JTAG (ESP32-S3 modem?)"),
     (0x1546, 0x01A9): ("gnss", "u-blox GNSS receiver (ZED-F9P family)"),
     (0x1546, 0x01A8): ("gnss", "u-blox GNSS receiver (M8 family)"),
     (0x1546, None): ("gnss", "u-blox device"),

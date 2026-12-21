@@ -141,8 +141,8 @@ class LimitsTest(unittest.TestCase):
         with self.assertRaises(soak.SoakError):
             soak.check_limits(1, 10.0, 1.0, 1.0)
 
-    def test_band_p_profiles_lift_the_limits(self):
-        for profile in (2, 3):
+    def test_profiles_without_airtime_budget_lift_the_limits(self):
+        for profile in (2, 3, 5):
             soak.check_limits(profile, 24 * 3600.0, 5.0, 10.0)
 
     def test_unknown_profile_and_bad_duration_are_refused(self):

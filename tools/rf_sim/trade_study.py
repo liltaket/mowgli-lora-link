@@ -11,6 +11,11 @@
     which 90 % of locations still meet each criterion.  It takes a few minutes
     on a desktop with several workers.
 
+``python -m tools.rf_sim.trade_study 2g4 [--workers N]``
+    The same Monte Carlo for the 2.4 GHz lane: its firmware profile, the other
+    SX1280 modulations it was chosen among, and bands P and O as references,
+    base at 3 m, no interference (docs/research/LANE_2G4.md).  About a minute.
+
 Simulation and calculation only: no number here is a measurement.
 """
 
@@ -151,6 +156,22 @@ OPTIONS = [
      "bandwidth_hz": 62500, "interval_s": 10,
      "description": "band O 490 mW collinear, SF6/BW62.5, D4 every 10 s"},
 ]  # fmt: skip
+#: Compared by the ``2g4`` study: references, the firmware profile, then the
+#: modulations and diets it was chosen among.
+OPTIONS_2G4 = [
+    "p-today",
+    "o141-d3-3s",
+    "g25-d3-1s",
+    "g25-d1-2s",
+    {"use": "g25-d3-1s", "name": "g25-sf7bw203-d3-1s", "spreading_factor": 7,
+     "bandwidth_hz": 203_125},
+    {"use": "g25-d3-1s", "name": "g25-sf8-d1-1s", "spreading_factor": 8,
+     "diet": "D1"},
+    {"use": "g25-d3-1s", "name": "g25-sf10-d3-2s", "spreading_factor": 10,
+     "interval_s": 2},
+    {"use": "g25-d3-1s", "name": "g25-sf11-d3-3s", "spreading_factor": 11,
+     "interval_s": 3},
+]  # fmt: skip
 INTERFERENCE = {
     "none": None,
     "light": {"occupancy": 0.01, "burst_s": 0.1, "power_dbm_mean": -105},
@@ -169,7 +190,7 @@ CRITERIA = {
 }
 
 
-def scenario_data(interference: str, realisation: int) -> dict:
+def scenario_data(interference: str, realisation: int, options=OPTIONS) -> dict:
     points, d = [], 25.0
     while d <= 12_000:
         points.append([round(d, 1), 0.0])
@@ -190,16 +211,16 @@ def scenario_data(interference: str, realisation: int) -> dict:
         "base": {"position_m": [0, 0], "antenna_height_m": 4.0},
         "robot": {"antenna_height_m": 0.3, "points": points},
         "environment": env,
-        "options": OPTIONS,
+        "options": options,
         "receivers": ["boosted"],
         "simulation": {"runs": 1, "dwell_s": 300, "warmup_s": 30, "seed": realisation},
     }
 
 
 def run_case(case: tuple) -> list[tuple]:
-    """All options for one (interference, height, loss, realisation)."""
-    interference, height, loss, realisation = case
-    scenario = parse_scenario(scenario_data(interference, realisation))
+    """All options for one (interference, height, loss, realisation[, options])."""
+    interference, height, loss, realisation, *options = case
+    scenario = parse_scenario(scenario_data(interference, realisation, *options))
     env = replace(
         scenario.environment, excess_loss_db=float(loss), k_factor_db=OBSTACLES[loss]
     )
@@ -282,6 +303,34 @@ def sweep(workers: int | None, json_path: str | None) -> None:
     print_tables(reach_tables(rows))
 
 
+def sweep_2g4(workers: int | None) -> None:
+    height = 3.0
+    cases = [
+        ("none", height, loss, realisation, OPTIONS_2G4)
+        for loss in OBSTACLES
+        for realisation in REALISATIONS
+    ]
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        rows = [row for chunk in pool.map(run_case, cases) for row in chunk]
+    reach = reach_tables(rows)
+    print("Simulation, not a measurement.")
+    options = parse_scenario(scenario_data("none", 1, OPTIONS_2G4)).options
+    for criterion, (_, _, text) in CRITERIA.items():
+        print(
+            f"\nReach (m) at 90 % of locations, {text}; base at {height:g} m, "
+            "by obstacle loss (dB)"
+        )
+        print(f"{'option':22s}{'air %':>8s}" + "".join(f"{v:>8d}" for v in OBSTACLES))
+        for option in options:
+            print(
+                f"{option.name:22s}{100 * option.base_airtime_fraction:8.1f}"
+                + "".join(
+                    f"{reach['none', height, loss, option.name, criterion]:8.0f}"
+                    for loss in OBSTACLES
+                )
+            )
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.rf_sim.trade_study")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -289,9 +338,13 @@ def main(argv=None) -> int:
     run = sub.add_parser("sweep", help="Monte Carlo reach sweep")
     run.add_argument("--workers", type=int)
     run.add_argument("--json", help="write every per-location result here")
+    lane = sub.add_parser("2g4", help="Monte Carlo reach of the 2.4 GHz lane")
+    lane.add_argument("--workers", type=int)
     args = parser.parse_args(argv)
     if args.command == "exchange":
         print_exchange()
+    elif args.command == "2g4":
+        sweep_2g4(args.workers)
     else:
         sweep(args.workers, args.json)
     return 0

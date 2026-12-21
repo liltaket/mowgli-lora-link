@@ -4,7 +4,8 @@ services over two attached modems and write a deterministic JSON report.
 The measuring logic (:class:`SoakRecorder`) is pure: it only sees source frames,
 delivered frames and timestamps, so it is tested with fakes.  The hardware
 runner (:func:`main`) needs two modems and refuses to go beyond the legacy
-30 s / 1 Hz limits unless the modems report band-P profile 2 or 3.
+30 s / 1 Hz limits unless the modems report a profile without an airtime budget
+(2, 3 or 5).
 
 Both modems must be attached to the machine running this command, because
 latency and correction age are measured with a single clock.  Synthetic input
@@ -62,7 +63,7 @@ def check_limits(
     """Raise ``SoakError`` if this profile may not run this soak."""
     if not math.isfinite(duration_s) or duration_s <= 0:
         raise SoakError("--duration-s is required and must be positive")
-    if profile_id in profiles.BAND_P_PROFILE_IDS:
+    if profile_id in profiles.UNLIMITED_PROFILE_IDS:
         return
     if profile_id in profiles.DUTY_LIMITED_PROFILE_IDS:
         raise SoakError(

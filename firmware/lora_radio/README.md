@@ -18,7 +18,10 @@ control.
 ## Hardware and RF boundary
 
 Use an antenna on each radio before any transmission. Kit wiring is SCK=7,
-MISO=8, MOSI=9, NSS=41, DIO1=39, RESET=42, BUSY=40.
+MISO=8, MOSI=9, NSS=41, DIO1=39, RESET=42, BUSY=40. `modem_2g4` is for another
+board, the LilyGO T3-S3 SX1280PA; see
+[HARDWARE.md](../../docs/HARDWARE.md#the-24-ghz-board-and-its-build-flags) for
+its pins and power flags.
 
 The profile is chosen at compile time and reported in `INFO.profile_id`:
 
@@ -27,13 +30,16 @@ The profile is chosen at compile time and reported in `INFO.profile_id`:
 | 2 | `modem` (default) | `P_SF5_BW250`: 869.850 MHz, 250 kHz, SF5, +4 dBm |
 | 3 | `modem_range` | `P_SF6_BW250`: 869.850 MHz, 250 kHz, SF6, +4 dBm |
 | 4 | `modem_band_o` (opt-in) | `O_SF5_BW125`: 869.525 MHz, 125 kHz, SF5, +22 dBm |
+| 5 | `modem_2g4` (opt-in, SX1280 board) | `G_SF9_BW812`: 2482.3 MHz, 812.5 kHz, SF9, +11 dBm after the amplifier |
 
-All use CR4/5, a 12-symbol preamble, private sync word, PHY CRC and SX1262 Rx
-boosted gain. Profiles 2 and 3 target Swedish SRD band P (PTSFS 2025:1 section
+All use CR4/5, a 12-symbol preamble, private sync word, PHY CRC and the
+receiver's high-sensitivity setting (Rx boosted gain on the SX1262). Profiles 2 and 3 target Swedish SRD band P (PTSFS 2025:1 section
 148: 869.7-870.0 MHz, at most 5 mW e.r.p., no duty-cycle or LBT requirement,
 OBW at most 300 kHz). Profile 4 targets band O (section 146: 869.40-869.65
 MHz, at most 500 mW e.r.p., duty cycle at most 10 %, OBW at most 250 kHz) and
-is described [below](#band-o-build). Profile id 1, the old 868.3 MHz / 500 kHz
+is described [below](#band-o-build). Profile 5 targets 2400-2483.5 MHz
+(section 186: at most 25 mW e.i.r.p., no duty-cycle or LBT requirement).
+Profile id 1, the old 868.3 MHz / 500 kHz
 / +10 dBm bench profile, is reserved and no longer built; the
 `modem_lab_17dbm` env is removed.
 
@@ -44,9 +50,9 @@ set it leaves the radio unavailable like any other setup failure. The gain
 improvement has not been measured on this hardware.
 
 A compile-time guard computes e.r.p. from `MOWGLI_LORA_TX_POWER_DBM` (default
-4 in band P, 22 in band O), `MOWGLI_LORA_ANTENNA_GAIN_CDBI` (default 215) and
+4 in band P, 22 in band O, 11 at 2.4 GHz), `MOWGLI_LORA_ANTENNA_GAIN_CDBI` (default 215) and
 `MOWGLI_LORA_CABLE_LOSS_CDB` (default 0) and fails the build above the band's
-limit: 5 mW in band P, 500 mW in band O. The band P default leaves about 3 dB
+limit: 5 mW in band P, 500 mW in band O, 25 mW e.i.r.p. at 2.4 GHz. The band P default leaves about 3 dB
 of margin because SX1262 output tolerance, matching and the real antenna gain
 are unmeasured. See
 [HARDWARE.md](../../docs/HARDWARE.md) for the formula, a table and how to set

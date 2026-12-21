@@ -4,8 +4,6 @@
 
 #include "airtime_governor.h"
 
-constexpr uint8_t SCK_PIN = 7, MISO_PIN = 8, MOSI_PIN = 9, NSS_PIN = 41, DIO1_PIN = 39,
-                  RST_PIN = 42, BUSY_PIN = 40;
 constexpr uint8_t V = 1;
 
 // ---------------------------------------------------------------------------
@@ -24,6 +22,10 @@ constexpr uint8_t V = 1;
 // time over one hour), occupied bandwidth at most 250 kHz (EN 300 220-2
 // V3.3.1 Table 4), so BW125 fits and BW250 does not. The airtime governor
 // below enforces the duty cycle in the modem itself.
+//
+// Profile 5 uses the 2.4 GHz band (PTSFS 2025:1 section 186): 2400-2483.5 MHz,
+// at most 25 mW e.i.r.p., no duty-cycle, access or bandwidth condition.  It
+// needs an SX1280 board; the SX1262 cannot tune there.
 //
 // These are design targets. Nothing in the firmware or the repository has
 // measured e.r.p., occupied bandwidth, band-edge emissions or frequency drift.
@@ -44,13 +46,40 @@ constexpr uint32_t FREQ_HZ = 869850000UL, BW_HZ = 250000UL;
 constexpr uint8_t SF = 5;
 constexpr uint32_t FREQ_HZ = 869525000UL, BW_HZ = 125000UL;
 #define MOWGLI_LORA_BAND_O 1
+#elif MOWGLI_LORA_PROFILE_ID == 5
+// G_SF9_BW812: 2.4 GHz lane.  The channel lies above Wi-Fi channel 13 and the
+// BLE advertising channel at 2480 MHz, and 0.79 MHz inside the band edge.
+constexpr uint8_t SF = 9;
+constexpr uint32_t FREQ_HZ = 2482300000UL, BW_HZ = 812500UL;
+#define MOWGLI_LORA_BAND_2G4 1
 #else
-#error "MOWGLI_LORA_PROFILE_ID must be 2 (P_SF5_BW250), 3 (P_SF6_BW250) or 4 (O_SF5_BW125); id 1 is reserved"
+#error "MOWGLI_LORA_PROFILE_ID must be 2 (P_SF5_BW250), 3 (P_SF6_BW250), 4 (O_SF5_BW125) or 5 (G_SF9_BW812); id 1 is reserved"
 #endif
 constexpr uint8_t PROFILE_ID = MOWGLI_LORA_PROFILE_ID;
 constexpr uint8_t CR = 5;
 // SX126x needs a preamble of at least 12 symbols at SF5/SF6.
 constexpr uint16_t PREAMBLE_SYMBOLS = 12;
+
+#ifdef MOWGLI_LORA_BAND_2G4
+// LilyGO T3-S3 V1.2/V1.3 with SX1280 and CB2401 front end ("SX1280PA").  The
+// front end's transmit and receive amplifiers are switched by two GPIOs.
+constexpr uint8_t SCK_PIN = 5, MISO_PIN = 3, MOSI_PIN = 6, NSS_PIN = 7, DIO1_PIN = 9, RST_PIN = 8,
+                  BUSY_PIN = 36, FEM_TX_PIN = 10, FEM_RX_PIN = 21;
+// Gain from the SX1280 output to the antenna connector.  25 dB is the CB2401
+// datasheet's typical small-signal gain; LilyGO states 22 dB.  The higher
+// figure is assumed so that the declared power is not exceeded; replace it
+// with a measurement of the board.
+#ifndef MOWGLI_LORA_FEM_TX_GAIN_DB
+#define MOWGLI_LORA_FEM_TX_GAIN_DB 25
+#endif
+static_assert(MOWGLI_LORA_FEM_TX_GAIN_DB >= 15 && MOWGLI_LORA_FEM_TX_GAIN_DB <= 30,
+              "MOWGLI_LORA_FEM_TX_GAIN_DB must be 15..30: the board always has its amplifier in line");
+#else
+// Seeed XIAO ESP32-S3 with the Wio-SX1262 board-to-board kit.
+constexpr uint8_t SCK_PIN = 7, MISO_PIN = 8, MOSI_PIN = 9, NSS_PIN = 41, DIO1_PIN = 39,
+                  RST_PIN = 42, BUSY_PIN = 40;
+#endif
+
 constexpr float FREQ_MHZ = float(double(FREQ_HZ) / 1e6);
 constexpr float BW_KHZ = float(double(BW_HZ) / 1e3);
 
@@ -70,6 +99,15 @@ static_assert(FREQ_HZ - BW_HZ / 2 >= BAND_LOW_HZ && FREQ_HZ + BW_HZ / 2 <= BAND_
               "channel edges (centre +/- bandwidth/2) must lie inside 869.400-869.650 MHz (band O)");
 static_assert(BW_HZ < BAND_MAX_OBW_HZ,
               "band O allows at most 250 kHz occupied bandwidth: use LoRa BW125, not BW250");
+#elif defined(MOWGLI_LORA_BAND_2G4)
+// 2400-2483.5 MHz, 25 mW e.i.r.p. = 13.98 dBm e.i.r.p. = 11.83 dBm e.r.p.
+constexpr uint32_t BAND_LOW_HZ = 2400000000UL, BAND_HIGH_HZ = 2483500000UL;
+constexpr int32_t ERP_LIMIT_CDBM = 1182;
+constexpr uint32_t DUTY_CYCLE_PERMILLE = 0;
+#define MOWGLI_LORA_AIRTIME_GOVERNED 0
+#define MOWGLI_LORA_DEFAULT_TX_POWER_DBM 11
+static_assert(FREQ_HZ - BW_HZ / 2 >= BAND_LOW_HZ && FREQ_HZ + BW_HZ / 2 <= BAND_HIGH_HZ,
+              "channel edges (centre +/- bandwidth/2) must lie inside 2400.0-2483.5 MHz");
 #else
 // Band P: 869.7-870.0 MHz, 5 mW e.r.p. = 6.99 dBm, no duty-cycle limit.
 constexpr uint32_t BAND_LOW_HZ = 869700000UL, BAND_HIGH_HZ = 870000000UL;
@@ -99,6 +137,11 @@ static_assert(BW_HZ < BAND_MAX_OBW_HZ, "band P allows at most 300 kHz occupied b
 // about 158 mW e.r.p., roughly 5 dB below the limit. A higher-gain antenna
 // must be declared; at +22 dBm the guard accepts at most 7.14 dBi of antenna
 // gain net of cable loss.
+//
+// The 2.4 GHz limit is stated as e.i.r.p.: 25 mW e.i.r.p. = 13.98 dBm e.i.r.p.
+// = 11.83 dBm e.r.p. = 1182 cdBm here.  MOWGLI_LORA_TX_POWER_DBM is the power
+// at the antenna connector, after the front end.  The default is +11 dBm into
+// a 2.15 dBi antenna: 13.15 dBm e.i.r.p., 0.8 dB below the limit.
 // ---------------------------------------------------------------------------
 #ifndef MOWGLI_LORA_TX_POWER_DBM
 #define MOWGLI_LORA_TX_POWER_DBM MOWGLI_LORA_DEFAULT_TX_POWER_DBM
@@ -115,8 +158,18 @@ constexpr int16_t CABLE_LOSS_CDB = MOWGLI_LORA_CABLE_LOSS_CDB;
 constexpr int32_t ERP_CDBM_WIDE = int32_t(MOWGLI_LORA_TX_POWER_DBM) * 100 +
                                   int32_t(MOWGLI_LORA_ANTENNA_GAIN_CDBI) - 215 -
                                   int32_t(MOWGLI_LORA_CABLE_LOSS_CDB);
+#ifdef MOWGLI_LORA_BAND_2G4
+// The SX1280 setting.  The front end's absolute maximum input is +5 dBm.
+constexpr int8_t CHIP_POWER = MOWGLI_LORA_TX_POWER_DBM - MOWGLI_LORA_FEM_TX_GAIN_DB;
+static_assert(MOWGLI_LORA_TX_POWER_DBM - MOWGLI_LORA_FEM_TX_GAIN_DB >= -18 &&
+                  MOWGLI_LORA_TX_POWER_DBM - MOWGLI_LORA_FEM_TX_GAIN_DB <= 2,
+              "MOWGLI_LORA_TX_POWER_DBM - MOWGLI_LORA_FEM_TX_GAIN_DB must be -18..2 dBm: the SX1280 "
+              "starts at -18 dBm and more than +5 dBm destroys the front end");
+#else
+constexpr int8_t CHIP_POWER = POWER;
 static_assert(MOWGLI_LORA_TX_POWER_DBM >= -9 && MOWGLI_LORA_TX_POWER_DBM <= 22,
               "MOWGLI_LORA_TX_POWER_DBM must be within the SX1262 -9 to +22 dBm range");
+#endif
 static_assert(MOWGLI_LORA_ANTENNA_GAIN_CDBI >= -1000 && MOWGLI_LORA_ANTENNA_GAIN_CDBI <= 3000,
               "MOWGLI_LORA_ANTENNA_GAIN_CDBI is in hundredths of dBi and must be -1000..3000");
 static_assert(MOWGLI_LORA_CABLE_LOSS_CDB >= 0 && MOWGLI_LORA_CABLE_LOSS_CDB <= 3000,
@@ -127,6 +180,12 @@ static_assert(ERP_CDBM_WIDE <= ERP_LIMIT_CDBM,
               "MOWGLI_LORA_TX_POWER_DBM*100 + MOWGLI_LORA_ANTENNA_GAIN_CDBI - 215 - "
               "MOWGLI_LORA_CABLE_LOSS_CDB must be <= 2699. Lower MOWGLI_LORA_TX_POWER_DBM or "
               "use a lower-gain antenna or a lossier cable; see docs/HARDWARE.md");
+#elif defined(MOWGLI_LORA_BAND_2G4)
+static_assert(ERP_CDBM_WIDE <= ERP_LIMIT_CDBM,
+              "e.i.r.p. exceeds 25 mW (13.98 dBm) for the 2.4 GHz band: MOWGLI_LORA_TX_POWER_DBM*100 + "
+              "MOWGLI_LORA_ANTENNA_GAIN_CDBI - MOWGLI_LORA_CABLE_LOSS_CDB must be <= 1397. Lower "
+              "MOWGLI_LORA_TX_POWER_DBM or use a lower-gain antenna or a lossier cable; see "
+              "docs/HARDWARE.md");
 #else
 static_assert(ERP_CDBM_WIDE <= ERP_LIMIT_CDBM,
               "e.r.p. exceeds 5 mW (6.99 dBm) for band P: e.r.p. [cdBm] = "
@@ -256,7 +315,11 @@ struct NvsLedgerStorage
 NvsLedgerStorage ledgerStorage;
 #endif
 
+#ifdef MOWGLI_LORA_BAND_2G4
+SX1280 radio = new Module(NSS_PIN, DIO1_PIN, RST_PIN, BUSY_PIN);
+#else
 SX1262 radio = new Module(NSS_PIN, DIO1_PIN, RST_PIN, BUSY_PIN);
+#endif
 enum RS : uint8_t
 {
   DOWN = 0,
@@ -408,7 +471,7 @@ bool protocolSelfTest()
       decodedLength != sizeof(kUsbVector) || memcmp(decoded, kUsbVector, sizeof(kUsbVector)) != 0)
     return false;
   // The RADIO_CONFIG payload must round-trip the compiled profile and stay
-  // within the band-P e.r.p. limit.
+  // within the band's e.r.p. limit.
   uint8_t config[RADIO_CONFIG_LEN];
   if (radioConfigPayload(config) != RADIO_CONFIG_LEN || r32(config) != FREQ_HZ ||
       r32(config + 4) != BW_HZ || config[8] != SF || config[9] != CR ||
@@ -992,6 +1055,28 @@ void usbTask()
       in[inN++] = z;
   }
 }
+bool startRadio()
+{
+#ifdef MOWGLI_LORA_BAND_2G4
+  // The front end must be under control before the first transmission.
+  radio.setRfSwitchPins(FEM_RX_PIN, FEM_TX_PIN);
+  // High sensitivity mode: datasheet sensitivity is 2 dB better for about
+  // 0.7 mA more receive current.  The register keeps its value in standby.
+  return radio.begin(FREQ_MHZ, BW_KHZ, SF, CR, RADIOLIB_SX128X_SYNC_WORD_PRIVATE, CHIP_POWER,
+                     PREAMBLE_SYMBOLS) == RADIOLIB_ERR_NONE &&
+         radio.setCRC(2) == RADIOLIB_ERR_NONE &&
+         radio.setHighSensitivityMode(true) == RADIOLIB_ERR_NONE;
+#else
+  // Rx boosted gain: the SX1262 resets to power-saving gain (register 0x08AC =
+  // 0x94); boosted (0x96) gives the datasheet sensitivity for about 1 mA more
+  // receive current. RadioLib re-applies it after recalibration once set.
+  return radio.begin(FREQ_MHZ, BW_KHZ, SF, CR, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, CHIP_POWER,
+                     PREAMBLE_SYMBOLS, 1.8, false) == RADIOLIB_ERR_NONE &&
+         radio.setCRC(true) == RADIOLIB_ERR_NONE &&
+         radio.setDio2AsRfSwitch(true) == RADIOLIB_ERR_NONE &&
+         radio.setRxBoostedGainMode(true) == RADIOLIB_ERR_NONE;
+#endif
+}
 void setup()
 {
   Serial.begin(115200);
@@ -1015,14 +1100,7 @@ void setup()
     ++c.radio;
     return;
   }
-  int st = radio.begin(FREQ_MHZ, BW_KHZ, SF, CR, RADIOLIB_SX126X_SYNC_WORD_PRIVATE, POWER,
-                       PREAMBLE_SYMBOLS, 1.8, false);
-  // Rx boosted gain: the SX1262 resets to power-saving gain (register 0x08AC =
-  // 0x94); boosted (0x96) gives the datasheet sensitivity for about 1 mA more
-  // receive current. RadioLib re-applies it after recalibration once set.
-  if (st == RADIOLIB_ERR_NONE && radio.setCRC(true) == RADIOLIB_ERR_NONE &&
-      radio.setDio2AsRfSwitch(true) == RADIOLIB_ERR_NONE &&
-      radio.setRxBoostedGainMode(true) == RADIOLIB_ERR_NONE)
+  if (startRadio())
   {
     ready = true;
     radio.setDio1Action(isr);

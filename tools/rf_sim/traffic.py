@@ -25,9 +25,6 @@ HOUR_S = 3600.0
 #: Robot transmits this long after the burst's last MSM frame
 #: (``host/mowgli_lora/uplink_sim.py`` ROBOT_GAP_S).
 ROBOT_GAP_S = 0.006
-#: Robot quiet window when the burst end was not heard
-#: (``host/mowgli_lora/robot_control.py`` UplinkWindow.QUIET_S).
-QUIET_S = 0.120
 
 
 @dataclass(frozen=True)

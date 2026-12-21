@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .airtime import (
     FIRMWARE_PHY,
+    FIRMWARE_PHY_2G4,
     FIRMWARE_PHY_BAND_O,
     FIRMWARE_PHY_RANGE,
     LEGACY_BENCH_PHY,
@@ -29,12 +30,14 @@ from .application import (
 from .duty_cycle import AirtimeBudget, max_window_usage
 from .mixed_bench import lora_airtime_s
 from .rf_budget import (
+    BAND_2G4_DEFAULT_CONNECTOR_DBM,
     BAND_O_DEFAULT_CONDUCTED_DBM,
     BAND_O_PHY,
     BAND_P_PHY,
     BAND_P_SF6_PHY,
     BANDS_SE,
     DEFAULT_PLAN,
+    DIPOLE_GAIN_DBI,
     HOST_OVERHEAD_S,
     PLANS,
     RTCM_SCENARIOS,
@@ -58,6 +61,7 @@ from .rf_budget import (
     rtcm_bytes_per_second,
     rtcm_traffic,
     sensitivity_dbm,
+    sx1280_sensitivity_dbm,
     telemetry_traffic,
 )
 
@@ -209,6 +213,49 @@ class RegulatoryArithmeticTests(unittest.TestCase):
         plan = self.plan("o-bw125")
         self.assertEqual(869_525_000, plan.emission.center_hz)
         self.assertEqual(BAND_O_DEFAULT_CONDUCTED_DBM, plan.emission.conducted_dbm)
+
+    def test_2g4_plan_matches_the_firmware_profile(self):
+        source = FIRMWARE.read_text()
+        self.assertRegex(
+            source,
+            r"MOWGLI_LORA_PROFILE_ID == 5\n(//[^\n]*\n)+constexpr uint8_t SF = 9;\n"
+            r"constexpr uint32_t FREQ_HZ = 2482300000UL, BW_HZ = 812500UL;",
+        )
+        block = source[source.index("#elif defined(MOWGLI_LORA_BAND_2G4)") :]
+        block = block[: block.index("#else")]
+        self.assertIn("DUTY_CYCLE_PERMILLE = 0;", block)
+        self.assertIn(
+            f"#define MOWGLI_LORA_DEFAULT_TX_POWER_DBM {BAND_2G4_DEFAULT_CONNECTOR_DBM}",
+            block,
+        )
+        limit_dbm = int(re.search(r"ERP_LIMIT_CDBM = (\d+);", block)[1]) / 100
+        self.assertAlmostEqual(limit_dbm + DIPOLE_GAIN_DBI, mw_to_dbm(25), delta=0.01)
+        self.assertLess(limit_dbm + DIPOLE_GAIN_DBI, mw_to_dbm(25))
+        emission = self.plan("g-sf9-bw812").emission
+        self.assertEqual(2_482_300_000, emission.center_hz)
+        self.assertEqual(FIRMWARE_PHY_2G4, emission.phy)
+        self.assertEqual(["2G4"], [b.key for b in bands_for(emission)])
+
+    def test_2g4_lane_carries_the_thinned_corrections_every_second(self):
+        plan = self.plan("g-sf9-bw812")
+        thinned = next(s for s in RTCM_SCENARIOS if s.key == "msm4-2c-2f")
+        report = assess(plan, rtcm_traffic(thinned.messages), telemetry_traffic(0.5))
+        self.assertTrue(report["lawful"])
+        self.assertTrue(report["capacity_ok"])
+        self.assertIsNone(report["base"]["bands"][0]["duty_limit"])
+        self.assertAlmostEqual(0.352, report["base"]["airtime_fraction"], places=2)
+        # Lawful but impossible: the full set needs more than the channel has.
+        full = next(s for s in RTCM_SCENARIOS if s.key == "msm4-4c")
+        report = assess(plan, rtcm_traffic(full.messages), telemetry_traffic(0.5))
+        self.assertTrue(report["lawful"])
+        self.assertFalse(report["capacity_ok"])
+
+    def test_sx1280_sensitivity_follows_the_datasheet_table(self):
+        # Table 6-1 low power mode, less 2 dB for high sensitivity mode.
+        self.assertEqual(-119, sx1280_sensitivity_dbm(FIRMWARE_PHY_2G4))
+        self.assertEqual(-132, sx1280_sensitivity_dbm(LoRaPhy(12, 203_125)))
+        with self.assertRaises(ValueError):
+            sx1280_sensitivity_dbm(LoRaPhy(9, 250_000))
 
     def test_band_o_lane_needs_the_rtcm_diet(self):
         plan = self.plan("o-bw125")

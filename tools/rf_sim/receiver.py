@@ -27,9 +27,11 @@ from __future__ import annotations
 
 import math
 import random
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from tools.lora_usb.rf_budget import SX1262_NOISE_FIGURE_DB
+from tools.lora_usb.airtime import LoRaPhy
+from tools.lora_usb.rf_budget import SX1262_NOISE_FIGURE_DB, sx1280_noise_figure_db
 
 #: Assumed noise-figure penalty of Rx power-saving gain against boosted gain.
 POWER_SAVING_PENALTY_DB = 3.0
@@ -73,6 +75,32 @@ def man_made_noise_fa_db(category: str, frequency_hz: float) -> float:
 
 
 @dataclass(frozen=True)
+class Radio:
+    """A modem's transceiver with any amplifiers on its own board."""
+
+    name: str
+    #: Highest power at the board's antenna connector.
+    max_conducted_dbm: float
+    chip_noise_figure_db: Callable[[LoRaPhy], float]
+    #: (noise figure dB, gain dB) of the board's receive amplifier.
+    frontend: tuple[float, float] | None = None
+
+    def noise_figure_db(self, phy: LoRaPhy) -> float:
+        chip = (self.chip_noise_figure_db(phy), 0.0)
+        return friis_noise_figure_db([self.frontend, chip] if self.frontend else [chip])
+
+
+RADIOS = {
+    "sx1262": Radio("sx1262", 22.0, lambda phy: SX1262_NOISE_FIGURE_DB),
+    "sx1280": Radio("sx1280", 12.5, sx1280_noise_figure_db),
+    # LilyGO T3-S3 SX1280PA: SX1280 behind a CB2401 front end.  Noise figure
+    # and gain are the typical values of the CB2401 datasheet (preliminary);
+    # losses on the board are not known and not included.
+    "sx1280_fem": Radio("sx1280_fem", 20.0, sx1280_noise_figure_db, (3.5, 10.0)),
+}
+
+
+@dataclass(frozen=True)
 class Lna:
     """External LNA stage with its own T/R switching (all values assumed)."""
 
@@ -93,11 +121,12 @@ class ReceiverSetup:
     robot_lna: Lna | None = None
     power_saving_penalty_db: float = POWER_SAVING_PENALTY_DB
 
-    def radio_noise_figure_db(self) -> float:
-        penalty = self.power_saving_penalty_db if self.power_saving else 0.0
-        return SX1262_NOISE_FIGURE_DB + penalty
-
-    def system_noise_figure_db(self, cable_loss_db: float, robot_side: bool) -> float:
+    def system_noise_figure_db(
+        self,
+        cable_loss_db: float,
+        robot_side: bool,
+        radio_nf_db: float = SX1262_NOISE_FIGURE_DB,
+    ) -> float:
         stages = [(cable_loss_db, -cable_loss_db)]
         lna = self.robot_lna if robot_side else None
         if lna is not None:
@@ -106,7 +135,8 @@ class ReceiverSetup:
                 (lna.noise_figure_db, lna.gain_db),
                 (lna.post_loss_db, -lna.post_loss_db),
             ]
-        stages.append((self.radio_noise_figure_db(), 0.0))
+        penalty = self.power_saving_penalty_db if self.power_saving else 0.0
+        stages.append((radio_nf_db + penalty, 0.0))
         return friis_noise_figure_db(stages)
 
 

@@ -69,10 +69,10 @@ jobs:
           python-version: '3.12'
       - name: Install PlatformIO
         run: python -m pip install platformio==6.2.0
-      - name: Build band P modem firmware profiles
+      - name: Build band P and 2.4 GHz modem firmware profiles
         working-directory: firmware/lora_radio
-        run: pio run -e modem -e modem_range
-      - name: Check the e.r.p. guard rejects an over-limit build
+        run: pio run -e modem -e modem_range -e modem_2g4
+      - name: Check the power guards reject over-limit builds
         working-directory: firmware/lora_radio
         run: |
           if PLATFORMIO_BUILD_FLAGS="-D MOWGLI_LORA_TX_POWER_DBM=8" \
@@ -81,3 +81,9 @@ jobs:
             exit 1
           fi
           grep -q "e.r.p. exceeds 5 mW" guard.log
+          if PLATFORMIO_BUILD_FLAGS="-D MOWGLI_LORA_TX_POWER_DBM=12" \
+            pio run -e modem_2g4 >guard.log 2>&1; then
+            echo "over-limit build unexpectedly succeeded"
+            exit 1
+          fi
+          grep -q "e.i.r.p. exceeds 25 mW" guard.log

@@ -10,6 +10,8 @@ radio:
   # retired 868.3 MHz bench profile; do not add it for continuous operation.
   # 4 = O_SF5_BW125 (band O, 869.525 MHz, up to 500 mW, 10 % airtime) is
   # opt-in: allow it only after checking the e.r.p. of the band O image.
+  # 5 = G_SF9_BW812 (2482.3 MHz, up to 25 mW e.i.r.p., other modem boards) is
+  # opt-in: it needs a thinned filter on the base, see docs/BASE_STATION.md.
   allowed_profiles: [2, 3]
 rtcm:
   output:

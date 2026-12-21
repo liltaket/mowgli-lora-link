@@ -25,6 +25,7 @@ from .airtime import (
     rtcm_fragment_sizes,
 )
 from .profiles import (
+    BAND_2G4_PROFILE_ID,
     BAND_O_PROFILE_ID,
     BAND_P_PROFILE_ID,
     BAND_P_SF6_PROFILE_ID,
@@ -36,10 +37,16 @@ BAND_P_PHY = PROFILE_PHY[BAND_P_PROFILE_ID]
 BAND_P_SF6_PHY = PROFILE_PHY[BAND_P_SF6_PROFILE_ID]
 #: Band O firmware profile (INFO profile_id 4).
 BAND_O_PHY = PROFILE_PHY[BAND_O_PROFILE_ID]
+BAND_2G4_PHY = PROFILE_PHY[BAND_2G4_PROFILE_ID]
 #: Firmware default conducted power of profile 4 (``modem_band_o``).
 BAND_O_DEFAULT_CONDUCTED_DBM = 22
+#: Profile 5's default power after the front end, 0.8 dB below the limit with a
+#: 2.15 dBi antenna.
+BAND_2G4_DEFAULT_CONNECTOR_DBM = 11
 
 DIPOLE_GAIN_DBI = 2.15
+#: Power ratio of e.i.r.p. to e.r.p. (a half-wave dipole's gain).
+DBI_TO_DBD = 10 ** (DIPOLE_GAIN_DBI / 10)
 HOUR_S = 3600.0
 #: Planning ceiling for one half-duplex channel shared by base and robot,
 #: leaving room for turnaround, host latency and occasional retries.
@@ -69,7 +76,8 @@ class Band:
     source: str
 
 
-#: Non-specific SRD bands near 868 MHz that a Swedish user may use licence-free.
+#: Non-specific SRD bands near 868 MHz, and at 2.4 GHz, that a Swedish user may
+#: use licence-free.
 #: Alarm, RFID, network-access-point and wideband-data rows are excluded.
 BANDS_SE: tuple[Band, ...] = (
     Band("K", 863.0e6, 865.0e6, 25, 0.001, True, 2.0e6, "PTSFS 2025:1 §135"),
@@ -79,6 +87,18 @@ BANDS_SE: tuple[Band, ...] = (
     Band("O", 869.4e6, 869.65e6, 500, 0.10, True, 250e3, "PTSFS 2025:1 §146"),
     Band("P", 869.7e6, 870.0e6, 5, None, False, 300e3, "PTSFS 2025:1 §148"),
     Band("Q", 869.7e6, 870.0e6, 25, 0.01, True, 300e3, "PTSFS 2025:1 §149"),
+    # The regulation states 25 mW e.i.r.p.; this table holds e.r.p.  It sets no
+    # duty cycle, access rule or bandwidth, so only the band's width limits.
+    Band(
+        "2G4",
+        2400.0e6,
+        2483.5e6,
+        25 / DBI_TO_DBD,
+        None,
+        False,
+        83.5e6,
+        "PTSFS 2025:1 §186",
+    ),
 )
 
 #: EN 300 220-2 V3.3.1 Table 18, used only instead of the duty-cycle limit.
@@ -269,6 +289,11 @@ RTCM_SCENARIOS: tuple[RtcmScenario, ...] = (
         _mix(4, _THREE, interval_s=2.0, extra=(RtcmMessage(1005, 25, 10.0),)),
     ),
     RtcmScenario(
+        "msm4-2c-2f",
+        "MSM4 GPS/GAL dual-band, 10 satellites each @1 Hz, 1005+1230 @0.1 Hz",
+        (msm("GPS", 4, 10, 2), msm("Galileo", 4, 10, 2)) + _STATIC_10S,
+    ),
+    RtcmScenario(
         "msm4-3c-2f-5s",
         "MSM4 GPS/GAL/BDS dual-band every 5 s, 1005 @0.05 Hz",
         _mix(
@@ -448,6 +473,13 @@ PLANS: tuple[Plan, ...] = (
         "the modem refuses sends beyond 9 %)",
         Emission(869.525e6, BAND_O_PHY, BAND_O_DEFAULT_CONDUCTED_DBM),
     ),
+    Plan(
+        "g-sf9-bw812",
+        "firmware profile 5 (opt-in 2.4 GHz lane): 2482.3 MHz SF9/BW812.5, "
+        f"+{BAND_2G4_DEFAULT_CONNECTOR_DBM} dBm at the antenna connector "
+        "(PTSFS §186, 25 mW e.i.r.p., no duty cycle)",
+        Emission(2482.3e6, BAND_2G4_PHY, BAND_2G4_DEFAULT_CONNECTOR_DBM),
+    ),
 )
 
 
@@ -600,6 +632,41 @@ LORA_SNR_LIMIT_DB = {5: -2.5, 6: -5.0, 7: -7.5, 8: -10.0, 9: -12.5, 10: -15.0}
 LORA_SNR_LIMIT_DB |= {11: -17.5, 12: -20.0}
 #: Receiver noise figure that reproduces the datasheet -124 dBm at SF7/BW125.
 SX1262_NOISE_FIGURE_DB = 6.5
+
+
+#: SX1280 LoRa sensitivity in low power mode, dBm for SF5..SF12 (datasheet
+#: DS.SX1280-1 rev 2.2, Table 6-1: 1 % PER, 10 bytes, CR 4/5).
+SX1280_SENSITIVITY_LOW_POWER_DBM = {
+    203_125: (-109, -111, -115, -118, -121, -124, -127, -130),
+    406_250: (-107, -110, -113, -116, -119, -122, -125, -128),
+    812_500: (-105, -108, -112, -115, -117, -120, -123, -126),
+    1_625_000: (-99, -103, -106, -109, -111, -114, -117, -120),
+}
+#: Gain of high sensitivity mode, which the firmware enables: 2 dB in both
+#: cells the datasheet lists for it (SF7/BW1625 and SF12/BW203, Table 3-5).
+SX1280_HIGH_SENSITIVITY_GAIN_DB = 2.0
+
+
+def sx1280_sensitivity_dbm(phy: LoRaPhy) -> float:
+    """SX1280 chip sensitivity in high sensitivity mode, without a front end."""
+    row = SX1280_SENSITIVITY_LOW_POWER_DBM.get(int(phy.bandwidth_hz))
+    if row is None:
+        raise ValueError(f"the SX1280 has no {phy.bandwidth_hz:g} Hz LoRa bandwidth")
+    return row[phy.spreading_factor - 5] - SX1280_HIGH_SENSITIVITY_GAIN_DB
+
+
+def sx1280_noise_figure_db(phy: LoRaPhy) -> float:
+    """Noise figure that reproduces :func:`sx1280_sensitivity_dbm`.
+
+    It includes the demodulator's implementation loss, so it varies with SF and
+    bandwidth; the narrow bandwidths are the least efficient ones.
+    """
+    return (
+        sx1280_sensitivity_dbm(phy)
+        + 174
+        - 10 * math.log10(phy.bandwidth_hz)
+        - LORA_SNR_LIMIT_DB[phy.spreading_factor]
+    )
 
 
 def sensitivity_dbm(phy: LoRaPhy, noise_figure_db: float = SX1262_NOISE_FIGURE_DB):

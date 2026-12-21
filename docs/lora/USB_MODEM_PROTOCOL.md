@@ -77,15 +77,16 @@ active session and sequence zero.
 
 Capability bits are `OPAQUE_RADIO=1<<0`, `RX_METRICS=1<<1`,
 `LOCAL_TX_RESULT=1<<2`, `BENCH_PROFILE=1<<3`, `REGULATED_PROFILE=1<<4`,
-`RADIO_CONFIG=1<<5` and `AIRTIME_GOVERNOR=1<<6`. Band-P builds clear
+`RADIO_CONFIG=1<<5` and `AIRTIME_GOVERNOR=1<<6`. Band-P and 2.4 GHz builds clear
 `BENCH_PROFILE` and `AIRTIME_GOVERNOR` and set `REGULATED_PROFILE` and
 `RADIO_CONFIG`; band-O builds also set `AIRTIME_GOVERNOR`. The retired
 868.3 MHz firmware set `BENCH_PROFILE` only.
 
 `INFO.profile_id` identifies the compiled radio profile: `1` is the retired
 868.3 MHz / 500 kHz bench profile (reserved), `2` is `P_SF5_BW250`
-(869.850 MHz, 250 kHz, SF5), `3` is `P_SF6_BW250` (same channel, SF6) and `4`
-is `O_SF5_BW125` (869.525 MHz, 125 kHz, SF5, band O, duty-cycle limited).
+(869.850 MHz, 250 kHz, SF5), `3` is `P_SF6_BW250` (same channel, SF6), `4`
+is `O_SF5_BW125` (869.525 MHz, 125 kHz, SF5, band O, duty-cycle limited) and
+`5` is `G_SF9_BW812` (2482.3 MHz, 812.5 kHz, SF9, SX1280 boards).
 Hosts that transmit should treat any profile outside an operator-approved set
 as unusable, and should refuse profile `4` unless `AIRTIME_GOVERNOR` is set.
 

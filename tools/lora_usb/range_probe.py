@@ -528,7 +528,7 @@ def check_transmit_allowed(
     """Raise ``ProbeError`` unless transmitting is allowed for this profile."""
     if not math.isfinite(duration_s) or duration_s <= 0:
         raise ProbeError("an explicit positive --duration-s is required to transmit")
-    if profile_id in profiles.BAND_P_PROFILE_IDS:
+    if profile_id in profiles.UNLIMITED_PROFILE_IDS:
         return
     if profile_id == profiles.LEGACY_PROFILE_ID:
         if not allow_legacy:
