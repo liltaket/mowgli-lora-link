@@ -6,6 +6,38 @@ Status: desk assessment made from calculations and the published rules. No RF
 measurement was made for it. Nothing here is legal advice, a test-lab
 opinion, or a declaration of conformity.
 
+## Status update (2026-12-12)
+
+The recommended band-P path is now implemented in the firmware and host. The
+rest of this document is the original desk assessment (2026-11-17) and
+describes the profile it assessed, which is no longer built.
+
+- Firmware profile 2 `P_SF5_BW250` (`modem`) and profile 3 `P_SF6_BW250`
+  (`modem_range`): 869.850 MHz, 250 kHz, +4 dBm conducted by default. Profile
+  id 1 (868.3 MHz) is reserved and not built; `modem_lab_17dbm` is removed.
+- A compile-time guard fails the build above 5 mW e.r.p., computed from the
+  power, declared antenna gain and cable loss, and when the nominal channel
+  edges leave 869.7-870.0 MHz. The default is about 2.5 mW e.r.p. for a
+  2.15 dBi antenna, about 3 dB of margin.
+- The modem reports its profile and compiled radio configuration
+  (`GET_RADIO_CONFIG`). Host services transmit only on profiles in
+  `radio.allowed_profiles` (default `[2, 3]`).
+- Not done: the RTCM content filter (MSM4) is a separate change. Nothing was
+  measured: e.r.p., occupied bandwidth, band-edge and spurious emissions and
+  frequency drift remain open (see "Remaining evidence"). The design targets
+  the band-P conditions; no compliance is claimed.
+- Added later: all profiles enable SX1262 Rx boosted gain. An opt-in band O
+  build, profile 4 `O_SF5_BW125` (`modem_band_o`: 869.525 MHz, 125 kHz, SF5,
+  +22 dBm by default), has its own e.r.p. guard at 500 mW and an airtime
+  governor in the modem: at most 324 s (9 %) of transmission in any hour by
+  default, 350 s at most (the band allows 360 s, 10 %). A write-ahead ledger in flash carries the
+  airtime across resets, and without a usable record the modem transmits
+  nothing for the first hour after a reset. It refuses excess sends, and
+  sends whose ledger record could not be stored, with `AIRTIME_EXHAUSTED`.
+  Hosts use it only when `radio.allowed_profiles` includes 4. Its e.r.p. and
+  duty cycle on real traffic are not measured either. See
+  [firmware/lora_radio/README.md](../firmware/lora_radio/README.md#band-o-build).
+
 ## Verdict
 
 **Continuous operation of today's profile would not be lawful in Sweden.**
@@ -165,7 +197,8 @@ occupancy in band P: lawful there, but above the 60 % planning ceiling.
    so neither transmitter needs airtime bookkeeping.
 2. Configure the base receiver to output MSM4 for all four constellations
    (1074/1084/1094/1124) with every tracked band, and 1005 (and 1230 for
-   GLONASS) every 10 s. Turn off ephemerides 1019/1020/1042/1044/1045/1046 and the
+   GLONASS) every second; the base filter forwards them every 2 s, which
+   adds 1.7 points of base airtime (37.6 % instead of 35.9 %). Turn off ephemerides 1019/1020/1042/1044/1045/1046 and the
    SBAS/QZSS MSM messages 1107/1117. QZSS is not usefully visible from
    Sweden. Mammotion's own bases send MSM4.
 3. The shared channel then runs at about 35–40 %, close to today's 46 %.
@@ -194,8 +227,13 @@ Risks that must be measured before relying on band P:
 
 - **Band O (869.4–869.65 MHz, 10 %, up to 500 mW).** BW250 cannot fit
   because the OBW limit is exactly 250 kHz. BW125 carries only about 135 B/s
-  within 10 %, which means the dual-band, every-5-s diet. It is useful only
-  if more range is needed and correction quality can be traded away.
+  within 10 %, which means the dual-band, every-5-s diet; the base filter can
+  [produce such diets](../host/README.md#thinning-for-lower-capacity-radio-profiles).
+  It is useful only if more range is needed and correction quality can be
+  traded away.
+  [docs/research/RANGE_OPTIONS.md](research/RANGE_OPTIONS.md) works this out:
+  satellite caps, 2–5 s intervals, the 865–868 MHz data-network lane (§140),
+  and the free gains from antenna height and Rx boosted gain.
 - **Band M with polite access on one channel.** 100 s/h per 200 kHz is
   roughly 2.8–8 %, depending on how a lab counts a 500 kHz emission. That is
   below every useful RTCM rate. Sporadic STOP traffic and telemetry at 1 Hz or
@@ -204,7 +242,8 @@ Risks that must be measured before relying on band P:
 - **Different radio.** 2.4 GHz LoRa (SX1280/LR1121) under PTSFS §186
   (25 mW e.i.r.p., no access rule) or §188 (100 mW, wideband data with
   EN 300 328 adaptivity) has no duty-cycle limit and more bandwidth. It needs
-  new hardware and gives shorter range.
+  new hardware. Added later: an opt-in profile under §186, with simulated
+  ranges, is described in [LANE_2G4.md](research/LANE_2G4.md).
 
 ### Plan B: LBT + AFA across many channels in 863–868.6 MHz
 

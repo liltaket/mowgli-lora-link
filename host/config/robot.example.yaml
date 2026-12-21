@@ -4,13 +4,43 @@ modem:
   device: /dev/serial/by-id/usb-Espressif_XIAO_ESP32S3_ROBOT-if00
   baudrate: 115200
   reconnect_seconds: 1
+radio:
+  # Modem radio profiles this host may transmit on (INFO profile_id):
+  # 2 = P_SF5_BW250, 3 = P_SF6_BW250 (band P, 869.850 MHz). Profile 1 is the
+  # retired 868.3 MHz bench profile; do not add it for continuous operation.
+  # 4 = O_SF5_BW125 (band O, 869.525 MHz, up to 500 mW, 10 % airtime) is
+  # opt-in: allow it only after checking the e.r.p. of the band O image.
+  # 5 = G_SF9_BW812 (2482.3 MHz, up to 25 mW e.i.r.p., other modem boards) is
+  # opt-in: it needs a thinned filter on the base, see docs/BASE_STATION.md.
+  allowed_profiles: [2, 3]
 rtcm:
   output:
     type: tcp
     bind: 127.0.0.1
     port: 2233
+  # Forward MSM observations only as complete epochs. An epoch with a
+  # constellation lost on air is dropped whole: a partial epoch can cause a
+  # wrong RTK fix, a lost epoch costs little. Each MSM waits for the rest of
+  # its epoch (a few hundred ms on air). Switch off only to compare; see
+  # "Robot epoch gate" in host/README.md.
+  epoch_gate:
+    enabled: true
 metrics:
   bind: 127.0.0.1
   port: 9609
+# Authenticated high-level robot commands. Off by default; see host/README.md
+# for pairing. Requires: pip install '.[secure]'
+commands:
+  enabled: false
+  context_dir: /var/lib/mowgli-lora/oscore
+  # Only these commands are executed. start is opt-in.
+  allow: [stop, home]
+# Telemetry v2 uplink, collected by mowgli-lora-mowgli-rtcm --control-socket.
+telemetry:
+  enabled: false
+  interval_s: 2.0
+# Local socket shared with the ROS adapter (commands or telemetry enabled).
+control:
+  socket: /run/mowgli-lora-robot/control.sock
 logging:
   level: INFO

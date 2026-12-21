@@ -1,0 +1,61 @@
+# Mowgli Connect agent for the base station: remote access to the
+# mowgli-base-station web UI through the Mowgli Connect relay.
+#
+# Requires in /etc/mowgli-lora/base-station.yaml:
+#   http.connect.enabled: true
+# The base station then binds 172.31.254.1:4006 and serves only
+# 172.31.254.2, the agent's fixed address on the network below. Nothing
+# else on this host or any other Docker network can reach the UI that way,
+# so every remote request has passed Connect's sign-in and role checks.
+# If 172.31.254.0/29 collides with a local network, change the subnet,
+# gateway and ipv4_address here and http.connect.bind / allowed_peers in
+# the base-station config together.
+#
+# Start:   cp env.example .env && edit .env && docker compose up -d
+# Pairing: docker logs mowgli-base-connect   (shows the pairing code)
+# Update:  docker compose pull && docker compose up -d
+# Remove:  docker compose down -v   (deletes the agent's identity and pairing)
+name: mowgli-base-connect
+services:
+  mowgli-connect:
+    image: ${MC_IMAGE:-ghcr.io/liltaket/mowgli-connect-agent:latest} # amd64 + arm64
+    container_name: mowgli-base-connect
+    restart: unless-stopped
+    networks:
+      connect:
+        ipv4_address: 172.31.254.2
+    environment:
+      MC_RELAY_URL: ${MC_RELAY_URL:?set MC_RELAY_URL in .env}
+      MC_ROBOT_NAME: ${MC_ROBOT_NAME:-base-station}
+      # generic: owner may use the whole UI, viewers only read (GET/HEAD).
+      MC_PROFILE: generic
+      # This network's gateway is the host; the agent's egress lock allows
+      # exactly this address and port.
+      MC_UPSTREAM: http://172.31.254.1:4006
+      # The base-station UI needs no WebSockets or remote joystick.
+      MC_ALLOW_TELEOP: "false"
+      MC_MAX_BODY_MB: "1"
+    volumes:
+      - data:/data # agent identity and pairing; keep it private
+    read_only: true
+    cap_drop: [ALL]
+    # NET_ADMIN: the entrypoint installs the egress lock in this container's
+    # namespace and then drops it. SETUID/SETGID/KILL: cloudflared runs as a
+    # separate, capability-free user.
+    cap_add: [NET_ADMIN, SETUID, SETGID, KILL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+networks:
+  # A user-defined network (Docker's embedded DNS is required by the agent's
+  # egress lock) that only this agent joins.
+  connect:
+    name: mowgli-base-connect
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: mc-base0
+    ipam:
+      config:
+        - subnet: 172.31.254.0/29
+          gateway: 172.31.254.1
+volumes:
+  data:

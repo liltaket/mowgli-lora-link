@@ -11,7 +11,7 @@ EnvironmentFile=/etc/mowgli-lora/mowgli-ros.env
 Environment=ROS_LOG_DIR=/run/mowgli-lora
 RuntimeDirectory=mowgli-lora
 RuntimeDirectoryMode=0750
-ExecStart=/bin/bash -c 'source "$ROS_SETUP" && source "$MOWGLI_SETUP" && exec /opt/mowgli-lora-link/.venv/bin/mowgli-lora-mowgli-rtcm --host "$RTCM_HOST" --port "$RTCM_PORT" --topic "$RTCM_TOPIC"'
+ExecStart=/bin/bash -c 'source "$ROS_SETUP" && source "$MOWGLI_SETUP" && exec /opt/mowgli-lora-link/.venv/bin/mowgli-lora-mowgli-rtcm --host "$RTCM_HOST" --port "$RTCM_PORT" --topic "$RTCM_TOPIC" --control-socket "$CONTROL_SOCKET"'
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=true

@@ -10,6 +10,7 @@ import argparse
 import json
 import math
 import random
+import sys
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -48,6 +49,8 @@ from .application import (
     synthetic_rtcm,
 )
 from .protocol import (
+    ProtocolError,
+    check_bench_profile,
     parse_diagnostics,
     parse_info,
     parse_link_status,
@@ -185,7 +188,9 @@ class SimulatedTransport:
 class PhysicalTransport:
     mode = "physical"
 
-    def __init__(self, base_port: str, robot_port: str) -> None:
+    def __init__(
+        self, base_port: str, robot_port: str, allow_legacy_profile: bool = False
+    ) -> None:
         from .client import ModemClient
 
         self.base = None
@@ -195,6 +200,11 @@ class PhysicalTransport:
             self.robot = ModemClient(robot_port, timeout=0)
             base_info = parse_info(self.base.hello().payload)
             robot_info = parse_info(self.robot.hello().payload)
+            for role, info in (("base", base_info), ("robot", robot_info)):
+                print(
+                    check_bench_profile(role, info[5], allow_legacy_profile),
+                    file=sys.stderr,
+                )
             if not base_info[4] or not robot_info[4]:
                 raise RuntimeError("one or both modems report radio_ready=0")
             self.device_info = {
@@ -817,6 +827,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=1.0,
         help="nominal-profile synthetic RTCM epoch rate (default: 1.0 Hz)",
     )
+    parser.add_argument(
+        "--allow-legacy-profile",
+        action="store_true",
+        help="permit modems still running the legacy 868.3 MHz profile 1 "
+        "(bounded bench runs only; not lawful for continuous use)",
+    )
     parser.add_argument("--fault-test", action="store_true")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--base-port")
@@ -849,7 +865,12 @@ def main(argv=None) -> int:
                     validate_physical_guard(physical_profile, args.duration_s)
                 except ValueError as exc:
                     parser.error(str(exc))
-                transport = PhysicalTransport(args.base_port, args.robot_port)
+                try:
+                    transport = PhysicalTransport(
+                        args.base_port, args.robot_port, args.allow_legacy_profile
+                    )
+                except ProtocolError as exc:
+                    parser.error(str(exc))
             else:
                 transport = SimulatedTransport()
             runner = MixedRunner(

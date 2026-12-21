@@ -1,0 +1,40 @@
+# Open lawn, no obstacles, robot parked at points every 25 m out to 1.5 km.
+# Simulation input: every environment value below is an assumption unless
+# docs/research/RF_SIMULATION.md gives a source for it.
+name: open-lawn
+description: Flat open grass, base on a 4 m mast, robot points 25-1500 m away
+base:
+  position_m: [0, 0]
+  antenna_height_m: 4.0
+robot:
+  antenna_height_m: 0.3
+  radial:
+    bearing_deg: 90
+    from_m: 25
+    to_m: 1500
+    step_m: 25
+environment:
+  ground:
+    preset: medium_dry
+    roughness_m: 0.02
+  propagation: two_ray
+  shadowing:
+    sigma_db: 3.0
+    decorrelation_m: 20
+  fading:
+    k_factor_db: 9.0
+    doppler_floor_hz: 0.5
+options:
+  - p-today
+  - p-sf7-d2
+  - p-sf8-d0
+  - o141-d2-5s
+  - o141-d3-3s
+  - o500-d2-5s
+  - o500-d3-3s
+receivers: [boosted, power_saving, boosted_lna]
+simulation:
+  runs: 8
+  dwell_s: 120
+  warmup_s: 30
+  seed: 1

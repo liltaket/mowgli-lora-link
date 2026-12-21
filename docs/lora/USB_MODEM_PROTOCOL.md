@@ -69,15 +69,86 @@ active session and sequence zero.
 | `0x83` | `LINK_STATUS` | modem -> host | `boot_id:u32, uptime_ms:u32, radio_state:u8, reserved[3], tx_ok:u32, rx_ok:u32, rx_bad:u32, usb_bad:u32, radio_errors:u32, usb_event_drops:u32` |
 | `0x04` | `GET_DIAGNOSTICS` | host -> modem | empty |
 | `0x84` | `DIAGNOSTICS` | modem -> host | ten `u32` values described below |
+| `0x05` | `GET_RADIO_CONFIG` | host -> modem | empty |
+| `0x85` | `RADIO_CONFIG` | modem -> host | `frequency_hz:u32, bandwidth_hz:u32, spreading_factor:u8, coding_rate_denominator:u8, preamble_symbols:u16, tx_power_dbm:i8, reserved:u8 = 0, antenna_gain_cdbi:i16, cable_loss_cdb:i16, erp_cdbm:i16` (20 bytes) |
+| `0x06` | `GET_AIRTIME` | host -> modem | empty |
+| `0x86` | `AIRTIME` | modem -> host | `window_s:u16, bucket_s:u16, limit_ms:u32, budget_ms:u32, used_ms:u32, remaining_ms:u32, warmup_remaining_ms:u32, refused:u32, overruns:u32, charged_total_ms:u32` (36 bytes), optionally followed by `ledger_state:u8, reserved:u8 = 0, ledger_reservation_ms:u16, ledger_writes:u32, ledger_write_failures:u32` (48 bytes) |
 | `0xff` | `ERROR` | modem -> host | `code:u16, driver_detail:i16, rejected_type:u8` |
 
 Capability bits are `OPAQUE_RADIO=1<<0`, `RX_METRICS=1<<1`,
-`LOCAL_TX_RESULT=1<<2`, and `BENCH_PROFILE=1<<3`.
+`LOCAL_TX_RESULT=1<<2`, `BENCH_PROFILE=1<<3`, `REGULATED_PROFILE=1<<4`,
+`RADIO_CONFIG=1<<5` and `AIRTIME_GOVERNOR=1<<6`. Band-P and 2.4 GHz builds clear
+`BENCH_PROFILE` and `AIRTIME_GOVERNOR` and set `REGULATED_PROFILE` and
+`RADIO_CONFIG`; band-O builds also set `AIRTIME_GOVERNOR`. The retired
+868.3 MHz firmware set `BENCH_PROFILE` only.
+
+`INFO.profile_id` identifies the compiled radio profile: `1` is the retired
+868.3 MHz / 500 kHz bench profile (reserved), `2` is `P_SF5_BW250`
+(869.850 MHz, 250 kHz, SF5), `3` is `P_SF6_BW250` (same channel, SF6), `4`
+is `O_SF5_BW125` (869.525 MHz, 125 kHz, SF5, band O, duty-cycle limited) and
+`5` is `G_SF9_BW812` (2482.3 MHz, 812.5 kHz, SF9, SX1280 boards).
+Hosts that transmit should treat any profile outside an operator-approved set
+as unusable, and should refuse profile `4` unless `AIRTIME_GOVERNOR` is set.
+
+### Radio configuration
+
+`GET_RADIO_CONFIG` is an additive read-only request, advertised by capability
+bit `RADIO_CONFIG`. It follows the normal request/response, session,
+cached-retransmission and error rules; a non-empty payload yields `BAD_PAYLOAD`.
+It does not change radio state and does not change the `LINK_STATUS` or
+`DIAGNOSTICS` layouts. `RADIO_CONFIG` reports the values compiled into the
+image: `frequency_hz` and `bandwidth_hz` in Hz, `coding_rate_denominator` as
+the `x` of CR 4/x, `tx_power_dbm` as the SX1262 conducted setting,
+`antenna_gain_cdbi` and `cable_loss_cdb` as the build-time declarations in
+hundredths of dBi and dB, and `erp_cdbm` as the computed e.r.p. in hundredths of
+dBm (`tx_power*100 + antenna_gain - 215 - cable_loss`). These are declared and
+computed values, not measurements. Hosts fetch it once per session after
+`HELLO`.
+
+### Airtime governor
+
+`GET_AIRTIME` is an additive read-only request, advertised by capability bit
+`AIRTIME_GOVERNOR` and answered only by builds for a band with a duty-cycle
+limit; other builds answer `UNSUPPORTED_TYPE`. It follows the normal
+request/response, session, cached-retransmission and error rules; a non-empty
+payload yields `BAD_PAYLOAD`. It does not change any other payload layout.
+
+The governor limits the modem's cumulative on-air time in any window of
+`window_s` (3600 s) to `budget_ms`. `limit_ms` is the band's duty-cycle limit
+(360 000 ms for 10 %), the compile-time maximum of the budget. `bucket_s` is
+the granularity of the sliding window. `used_ms` is the airtime the governor
+still counts against new transmissions, rounded up. After a reset it includes
+what the modem restored from its ledger or, with no usable ledger record, the
+whole budget it assumes for the hour before the reset; `warmup_remaining_ms`
+says how long that assumption still applies (3 600 000 ms right after such a
+reset, 0 after a restore). `remaining_ms` is the budget left now, rounded
+down. `refused`, `overruns` (transmissions measured longer than their lease)
+and `charged_total_ms` are wrapping counters since the modem started.
+
+Builds that keep a persistent airtime ledger append 12 bytes. `ledger_state`
+says what the last reset found: `0` no record (first boot or erased storage,
+full warm-up), `1` a record that was restored, or `2` records that were
+damaged, inconsistent or written by a build with another record layout,
+budget, window, T_disregard or profile (full warm-up).
+`ledger_reservation_ms` is the airtime each record reserves for the
+transmissions that follow it. `ledger_writes` (records stored) and
+`ledger_write_failures` (record writes or erases that failed) are wrapping
+counters since the modem started. Hosts accept the 36-byte and the
+48-byte form and reject any other length or a non-zero reserved byte.
+
+A `RADIO_SEND` that would exceed the budget, or that needs a new ledger record
+the modem could not store, is refused with `AIRTIME_EXHAUSTED` before anything
+is transmitted; both count in `refused`. Its `driver_detail` is the number of
+seconds, at least 1, until a packet of that size would fit if nothing else were
+sent, or until the modem tries to store a record again if that is later. Hosts
+should treat this as a definite non-delivery of that payload, keep the session
+and the modem in service, and wait before the next send. No request changes
+the governor's state or its ledger.
 
 Error codes are `UNSUPPORTED_TYPE=1`, `BAD_PAYLOAD=2`, `NOT_READY=3`,
 `WRONG_SESSION=4`, `BUSY=5`, `STALE_SEQUENCE=6`, `SEQUENCE_REUSED=7`,
-and `RADIO_FAILURE=8`. Only an integrity-validated request may receive a
-correlated error.
+`RADIO_FAILURE=8` and `AIRTIME_EXHAUSTED=9`. Only an integrity-validated
+request may receive a correlated error.
 
 `RADIO_TX_RESULT` proves only that the local radio finished transmitting. It
 is not a peer delivery acknowledgement. A host timeout leaves the transmission

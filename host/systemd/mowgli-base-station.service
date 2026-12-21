@@ -1,0 +1,40 @@
+[Unit]
+Description=Mowgli RTK base station (GNSS ingest, RTCM3 output, status UI)
+After=network-online.target
+Wants=network-online.target
+Before=mowgli-lora-base.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=mowgli
+Group=mowgli
+SupplementaryGroups=dialout
+ExecStart=/opt/mowgli-lora-link/.venv/bin/mowgli-base-station run --config /etc/mowgli-lora/base-station.yaml
+Restart=on-failure
+RestartSec=2
+TimeoutStartSec=30
+WatchdogSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+MemoryMax=192M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

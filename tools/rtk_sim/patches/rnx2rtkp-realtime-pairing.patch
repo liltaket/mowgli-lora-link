@@ -1,0 +1,48 @@
+diff --git a/src/postpos.c b/src/postpos.c
+index 41e210e..415bf5b 100644
+--- a/src/postpos.c
++++ b/src/postpos.c
+@@ -273,6 +273,7 @@ static int inputobs(obsd_t *obs, int solq, const prcopt_t *popt)
+         if (nu<=0) return -1;
+         for (int i=0;i<nu&&n<MAXOBS*2;i++) obs[n++]=obss.data[iobsu+i];
+         if (iobsr<obss.n) {
++            int usebase=1;
+             if (popt->intpref) {
+                 /* For interpolation, find first base timestamp after rover timestamp */
+                 int nr=nextobsf(&obss,&iobsr,2);
+@@ -282,20 +283,25 @@ static int inputobs(obsd_t *obs, int solq, const prcopt_t *popt)
+                     nr=nextobsf(&obss,&iobsr,2);
+                 }
+             } else {
+-                /* If not interpolating, find the closest iobsr timestamp before or after iobsu. */
+-                double dt=fabs(timediff(obss.data[iobsr].time,obss.data[iobsu].time));
+-                int i=iobsr,nr=nextobsf(&obss,&i,2);
++                /* Real-time pairing: use the latest base epoch at or before the
++                   rover epoch, never a later one, as a real rover only holds
++                   corrections from the past. Before the first base epoch the
++                   rover epoch is processed without base data. rtkpos.c then
++                   rejects base data older than pos2-maxage. */
++                int i=iobsr,nr=nextobsf(&obss,&i,2),found=-1;
+                 while (nr>0) {
+-                    double dt_next=fabs(timediff(obss.data[i].time,obss.data[iobsu].time));
+-                    if (dt_next>dt) break;
+-                    dt=dt_next;
+-                    iobsr=i;
++                    if (timediff(obss.data[i].time,obss.data[iobsu].time)>DTTOL) break;
++                    found=i;
+                     i+=nr;
+                     nr=nextobsf(&obss,&i,2);
+                 }
++                if (found>=0) iobsr=found;
++                else usebase=0;
++            }
++            if (usebase) {
++                /* Recalculate nr for the determined iobsr. This does not change iobsr. */
++                int nr=nextobsf(&obss,&iobsr,2);
++                for (int i=0;i<nr&&n<MAXOBS*2;i++) obs[n++]=obss.data[iobsr+i];
+             }
+-            /* Recalculate nr for the determined iobsr. This does not change iobsr. */
+-            int nr=nextobsf(&obss,&iobsr,2);
+-            for (int i=0;i<nr&&n<MAXOBS*2;i++) obs[n++]=obss.data[iobsr+i];
+         }
+         iobsu+=nu;

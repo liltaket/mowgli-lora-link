@@ -4,13 +4,70 @@ modem:
   device: /dev/serial/by-id/usb-Espressif_XIAO_ESP32S3_BASE-if00
   baudrate: 115200
   reconnect_seconds: 1
+radio:
+  # Modem radio profiles this host may transmit on (INFO profile_id):
+  # 2 = P_SF5_BW250, 3 = P_SF6_BW250 (band P, 869.850 MHz). Profile 1 is the
+  # retired 868.3 MHz bench profile; do not add it for continuous operation.
+  # 4 = O_SF5_BW125 (band O, 869.525 MHz, up to 500 mW, 10 % airtime) is
+  # opt-in: allow it only after checking the e.r.p. of the band O image.
+  # 5 = G_SF9_BW812 (2482.3 MHz, up to 25 mW e.i.r.p., other modem boards) is
+  # opt-in: it needs a thinned filter on the base, see docs/BASE_STATION.md.
+  allowed_profiles: [2, 3]
 rtcm:
   input:
     type: tcp
     host: 127.0.0.1
     port: 2101
+  # Base-side content filter, applied before fragments are scheduled.
+  # preset msm4: MSM4 for GPS/GLONASS/Galileo/BeiDou every epoch; 1005/1006
+  # and 1230 at most every 2 s (10 s with any thinning option below), 1033 at
+  # most every 10 s; ephemerides, SBAS/QZSS/NavIC MSMs and
+  # unknown types are dropped.  preset none forwards everything unchanged.
+  filter:
+    preset: msm4
+    # If a constellation has no MSM4 for this long, forward its MSM7 instead
+    # (about 63 % shared occupancy and 75 % host transactions with four
+    # constellations, above the planning ceilings; /healthz shows a warning).
+    msm7_fallback: true
+    msm7_fallback_after_s: 5
+    # Optional per-type overrides, for example:
+    # types:
+    #   1005: {min_interval_s: 5}
+    #   1019: {action: forward, min_interval_s: 60}
+    # Optional thinning for radio profiles with less capacity. All off by
+    # default; each needs a preset. See "Base RTCM filter" in host/README.md.
+    # Forward only MSM epochs whose GNSS time is a multiple of this many
+    # seconds (must divide one day, at most 10):
+    # epoch_interval_s: 3
+    # Forward MSMs of these constellations only:
+    # constellations: [GPS, Galileo, BeiDou]
+    # Signals to keep, by RINEX code or MSM signal ID (MSM4/MSM7 are
+    # re-encoded); a constellation not listed keeps all of its signals:
+    # signals:
+    #   GPS: [1C, 2W, 2L]
+    #   Galileo: [1C, 7Q]
+    #   BeiDou: [2I, 7I]
+    # At most this many satellites per constellation, strongest mean C/N0 of
+    # the kept signals first. One number, or for example {GPS: 10, BeiDou: 8}:
+    # max_satellites: 8
 metrics:
+  # The control API (/v1/...) shares this server and is served only on
+  # loopback unless api.allow_non_loopback is true.
   bind: 127.0.0.1
   port: 9608
+# Authenticated high-level robot commands. Off by default; see host/README.md
+# for pairing. Requires: pip install '.[secure]'
+commands:
+  enabled: false
+  context_dir: /var/lib/mowgli-lora/oscore
+  # Commands the local API accepts. The robot's own allowlist is authoritative.
+  allow: [stop, home]
+  # Validity window of each command, 500..5000 ms.
+  expiry_ms: 4000
+api:
+  allow_non_loopback: false
+  # POST /v1/robot/commands needs "Authorization: Bearer <token>" from this
+  # 0600 file. Created on first start when commands are enabled.
+  token_file: /var/lib/mowgli-lora/api-token
 logging:
   level: INFO

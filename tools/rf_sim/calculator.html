@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RTK link range calculator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Spectral:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ece9e2);--mute:light-dark(#5f6672,#9ba1ae);
+--rule:light-dark(#e2e4e8,#262838);--soft:light-dark(#f3f4f6,#161827);--acc:light-dark(#1d2bd8,#7c88ff);
+--p:light-dark(#e8622a,#e76624);--o:light-dark(#1d2bd8,#7c88ff);--c:light-dark(#00a383,#00a888);--bad:light-dark(#b42318,#ff7a6e)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,3.5vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,.num{font-family:Spectral,Georgia,serif;font-weight:500}
+h1{font-size:clamp(32px,4.6vw,50px);line-height:1.05;margin:0 0 12px;max-width:22ch}
+h2{font-size:clamp(26px,3vw,34px);line-height:1.1;margin:0 0 10px}
+p{margin:0 0 12px;max-width:68ch}
+.sub{color:var(--mute);margin:0}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:16px 28px;margin-top:22px}
+.fig .num{font-size:clamp(28px,3.4vw,40px);line-height:1}
+.fig span{display:block;color:var(--mute);font-size:14px;margin-top:4px}
+.chart{border-top:1px solid var(--rule);padding-top:8px}
+.row{display:grid;grid-template-columns:minmax(0,16em) minmax(0,1fr);gap:4px 16px;padding:7px 0;border-bottom:1px solid var(--rule);cursor:default;outline:none}
+.row:focus-visible{box-shadow:inset 0 0 0 2px var(--acc)}
+.row .name{font-weight:600;font-size:15px;line-height:1.25}
+.row .meta{color:var(--mute);font-size:13px;line-height:1.3}
+.row.best .name::after{content:" best here";color:var(--acc);font-weight:600}
+.row.unlawful .name::after{content:" not lawful";color:var(--bad);font-weight:600}
+.track{position:relative;height:34px;align-self:center}
+.track i{position:absolute;top:9px;height:16px;left:0;border-radius:0 4px 4px 0}
+.track .hold{opacity:.28}
+.track .up{top:4px;height:26px;width:2px;background:var(--ink);border-radius:1px}
+.track b{position:absolute;top:6px;font-weight:600;font-size:14px;white-space:nowrap;background:var(--bg);padding:0 4px;border-radius:3px;line-height:22px}
+.unlawful .track i:not(.up){background-image:repeating-linear-gradient(135deg,transparent 0 4px,var(--bg) 4px 7px)}
+.grid{position:absolute;inset:0;pointer-events:none}
+.grid s{position:absolute;top:0;bottom:0;width:1px;background:var(--rule)}
+.axis{display:grid;grid-template-columns:minmax(0,16em) minmax(0,1fr);gap:16px;color:var(--mute);font-size:13px}
+.axis>div{position:relative;height:22px}
+#axis span,#mech-axis span{position:absolute;transform:translateX(-50%);top:3px;white-space:nowrap}
+.key{display:flex;flex-wrap:wrap;gap:6px 20px;color:var(--mute);font-size:13px;margin:12px 0 0}
+.key em{font-style:normal;display:inline-flex;align-items:center;gap:6px}
+.sw{display:inline-block;width:18px;height:10px;border-radius:0 3px 3px 0}
+.note{color:var(--mute);font-size:13px;margin-top:10px}
+#tip{position:fixed;z-index:9;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;line-height:1.45;padding:9px 11px;border-radius:6px;max-width:300px;opacity:0;transition:opacity .1s}
+#tip.on{opacity:1}
+.controls{background:var(--soft)}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:28px 48px}
+.ctl{margin:0 0 18px}
+.ctl label,.ctl .lab{display:flex;justify-content:space-between;gap:12px;font-weight:600;font-size:15px;margin-bottom:4px}
+.ctl output,.ctl .val{font-weight:500;color:var(--acc);white-space:nowrap}
+.ctl small{display:block;color:var(--mute);font-size:13px;margin-top:2px}
+input[type=range]{width:100%;height:44px;accent-color:var(--acc);margin:0}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button,.presets button{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border-radius:8px;border:1px solid var(--rule);background:var(--bg);color:var(--ink);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}
+:root[data-theme=dark] .seg button[aria-pressed=true]{color:#0d0e18}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .seg button[aria-pressed=true]{color:#0d0e18}}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+select{font:inherit;font-size:16px;min-height:44px;width:100%;padding:6px 10px;border-radius:8px;border:1px solid var(--rule);background:var(--bg);color:var(--ink)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.presets{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 22px}
+.checks{margin:8px 0 0;padding:10px 12px;border-radius:8px;background:var(--bg);font-size:14px}
+.checks li{margin-left:18px}
+.checks.ok{color:var(--c)}
+.checks.fail{color:var(--bad)}
+.mech .row{grid-template-columns:minmax(0,16em) minmax(0,1fr) minmax(0,12em)}
+.mech .track i.pw{background:var(--acc)}
+.mech .track i.md{background:var(--mute);opacity:.55}
+.airc{display:flex;align-items:center;gap:8px;align-self:center}.airc b{font-size:13px;font-weight:500;color:var(--mute);white-space:nowrap;min-width:3.6em;text-align:right}
+.air{position:relative;height:16px;flex:1;background:var(--soft);border-radius:0 4px 4px 0}
+.air i{position:absolute;inset:0 auto 0 0;background:var(--ink);opacity:.7;border-radius:0 4px 4px 0}
+.air s{position:absolute;top:-4px;bottom:-4px;width:2px;background:var(--bad)}
+.why{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:20px 36px;margin-top:26px}
+.why h3{font-size:17px;margin:0 0 6px}
+.why .num{font-size:30px;line-height:1;color:var(--acc);display:block;margin-bottom:6px}
+details{margin-top:18px}
+summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:6px 10px 6px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{color:var(--mute);font-weight:500}
+td.r,th.r{text-align:right}
+.notes p,.notes li{font-size:15px;color:var(--mute);max-width:80ch}
+.notes ul{padding-left:20px;margin:0 0 12px}
+@media(max-width:640px){
+.row,.axis,.mech .row{grid-template-columns:minmax(0,1fr)}
+.axis .ax0{display:none}
+.mech .airc{margin-top:2px}
+table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+@media (prefers-reduced-motion:reduce){#tip{transition:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band">
+<div class="wrap">
+<h1 id="head">Band O reaches further than any band P setting</h1>
+<p class="sub" id="cond">Fresh corrections at 90 % of locations.</p>
+<div class="figs" id="figs"></div>
+</div>
+</header>
+
+<main>
+<section class="band" style="padding-top:0" aria-labelledby="h-reach">
+<div class="wrap">
+<h2 id="h-reach" style="font-size:20px;font-family:Inter,system-ui,sans-serif;font-weight:600">How far each setting keeps the robot's corrections fresh</h2>
+<div class="chart" id="chart" role="list"></div>
+<div class="axis" aria-hidden="true"><div class="ax0"></div><div id="axis"></div></div>
+<div class="key">
+<em><i class="sw" style="background:var(--p)"></i>Band P, 5 mW</em>
+<em><i class="sw" style="background:var(--o)"></i>Band O, up to 500 mW, 10 % of the hour</em>
+<em><i class="sw" style="background:var(--c)"></i>Your setting</em>
+<em><i class="sw" style="background:var(--ink);opacity:.28"></i>Lighter: corrections at most 30 s old (the robot holds its fix)</em>
+<em><i class="sw" style="background:var(--ink);width:2px"></i>Line: robot uplink still gets through 90 % of the time</em>
+</div>
+<p class="note">Calculated from the link model, not measured. Agrees with a 12-realisation Monte Carlo of the same model to about ±8 % (it reads about 7 % longer on average). Hover or focus a row for its numbers.</p>
+</div>
+</section>
+
+<section class="band controls" aria-labelledby="h-ctl">
+<div class="wrap">
+<h2 id="h-ctl">The garden and the radio</h2>
+<div class="presets" id="presets"></div>
+<div class="cols">
+<div>
+<div class="ctl"><label for="h">Base antenna height <output id="h-v"></output></label><input type="range" id="h" min="1.5" max="15" step="0.5"><small>Above the ground the robot drives on. Each doubling adds about 6 dB beyond a few tens of metres.</small></div>
+<div class="ctl"><label for="obs">Obstacles in the path <output id="obs-v"></output></label><input type="range" id="obs" min="0" max="30" step="1"><small id="obs-t"></small></div>
+<div class="ctl"><div class="lab">Interference on the channel <span class="val" id="itf-v"></span></div><div class="seg" id="itf"></div><small id="itf-t"></small></div>
+<div class="ctl"><div class="lab">Corrections count as fresh up to <span class="val" id="age-v"></span></div><div class="seg" id="age"></div><small>The robot needs RTK Fixed to mow. Older corrections slowly weaken the fix; the ZED-F9P accepts up to 60 s.</small></div>
+<div class="ctl"><div class="lab">Share of locations that must work <span class="val" id="cov-v"></span></div><div class="seg" id="cov"></div><small>Shadowing varies from spot to spot; this sets how many spots at each distance must meet the bar.</small></div>
+<div class="two">
+<div class="ctl"><label for="sig">Shadowing spread <output id="sig-v"></output></label><input type="range" id="sig" min="2" max="8" step="0.5"></div>
+<div class="ctl"><label for="hr">Robot antenna <output id="hr-v"></output></label><input type="range" id="hr" min="0.2" max="1" step="0.05"></div>
+</div>
+</div>
+<div>
+<div class="ctl"><div class="lab">Your setting</div><small>Build any combination; the checks say whether it is lawful in Sweden and workable.</small></div>
+<div class="two">
+<div class="ctl"><label for="c-band">Band</label><select id="c-band"><option value="P">P · 869.7–870.0 MHz</option><option value="O">O · 869.40–869.65 MHz</option></select></div>
+<div class="ctl"><label for="c-ant">Base antenna</label><select id="c-ant"><option value="dip">Dipole, 0.5 dB cable</option><option value="col">Collinear 8 dBi, 1 dB cable</option></select></div>
+</div>
+<div class="ctl"><label for="c-erp">Base power (e.r.p.) <output id="c-erp-v"></output></label><input type="range" id="c-erp" min="0" max="27" step="0.1"></div>
+<div class="two">
+<div class="ctl"><label for="c-sf">Spreading factor</label><select id="c-sf"></select></div>
+<div class="ctl"><label for="c-bw">Bandwidth</label><select id="c-bw"><option value="62500">62.5 kHz</option><option value="125000">125 kHz</option><option value="250000">250 kHz</option></select></div>
+<div class="ctl"><label for="c-diet">Corrections</label><select id="c-diet"></select></div>
+<div class="ctl"><label for="c-int">Every</label><select id="c-int"><option>1</option><option>2</option><option>3</option><option>5</option><option>10</option><option>15</option></select></div>
+</div>
+<div id="c-out" class="checks"></div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band mech" aria-labelledby="h-why">
+<div class="wrap">
+<h2 id="h-why">Power is free in airtime; slower modulation is not</h2>
+<p>Each row splits the setting's link budget over today's link into what power buys and what slower modulation buys, beside the share of the hour it keeps the channel busy.</p>
+<div class="chart" id="mech"></div>
+<div class="axis" aria-hidden="true"><div class="ax0"></div><div id="mech-axis"></div></div>
+<div class="key">
+<em><i class="sw" style="background:var(--acc)"></i>dB from power</em>
+<em><i class="sw" style="background:var(--mute);opacity:.55"></i>dB from slower modulation</em>
+<em><i class="sw" style="background:var(--ink);opacity:.7"></i>Airtime, share of the hour</em>
+<em><i class="sw" style="background:var(--bad);width:2px"></i>Band O limit (budget 9 %)</em>
+</div>
+<div class="why" id="why"></div>
+</div>
+</section>
+
+<section class="band notes" aria-labelledby="h-notes">
+<div class="wrap">
+<h2 id="h-notes" style="font-size:22px">What the numbers rest on</h2>
+<ul>
+<li>Swedish rules, PTSFS 2025:1: band P (§148) allows 5 mW e.r.p. with no duty-cycle limit and up to 300 kHz; band O (§146) allows 500 mW e.r.p., up to 250 kHz, and 10 % of any hour per transmitter. Band O settings here keep to a 9 % budget, as the modem's governor does.</li>
+<li>Time on air: the SX1261/2 datasheet formula, CR 4/5, 12-symbol preamble. Each RTCM frame splits into 174-byte fragments with 44 bytes of headers; 13 ms host gap between packets.</li>
+<li>Receiver: SX1262 in boosted gain, noise figure 6.5 dB, so sensitivity matches the datasheet. Packet errors: the Elshabrawy–Robert symbol error approximation, set to 50 % at the datasheet SNR limit.</li>
+<li>Path: exact two-ray over medium-dry ground (ITU-R P.2040), vertical dipoles, collinear as a 4-element array; obstacles as a fixed extra loss that also weakens the direct ray (Rician K from 9 dB in the open to −3 dB behind 30 dB). Shadowing: lognormal, taken at the chosen share of locations.</li>
+<li>Fading is one Rician value per 0.4 s of burst, independent between epochs. Interference: random bursts treated as noise; a packet of length T meets one with probability 1 − e<sup>−r(T+b)</sup>.</li>
+<li>Fresh means at most a 1 % chance that the newest complete epoch is older than the limit; hold uses 30 s. A lost fragment loses its whole epoch, as the robot's epoch gate drops incomplete epochs.</li>
+<li>Correction sets: full = MSM4 for GPS, GLONASS, Galileo and BeiDou; D0–D2 = GPS, Galileo and BeiDou, 2 signals, all / at most 10 / at most 8 satellites each; D3–D4 = GPS and Galileo, at most 10 / 8 satellites. The RTKLIB study found the fix holds with all of these every 2–5 s; thinner sets mainly lengthen the time to first fix.</li>
+<li>None of this is calibrated against the real modems. Field logs from the range probe will replace the assumed losses.</li>
+</ul>
+<details><summary>All numbers as a table</summary><div class="scroll"><table class="stack" id="tbl"></table></div></details>
+</div>
+</section>
+</main>
+<div id="tip" role="tooltip"></div>
+
+<script>
+{
+// Closed-form port of the repository's link model (tools/rf_sim, tools/lora_usb).
+// Same formulas, with the Monte Carlo replaced by expectations:
+// block Rician fading per epoch, independent epochs, shadowing at a location quantile.
+const M = (() => {
+  const LIM = { 5: -2.5, 6: -5, 7: -7.5, 8: -10, 9: -12.5, 10: -15, 11: -17.5, 12: -20 };
+  let TC = 0.4;
+  const NF = 6.5, DIP = 2.15, C = 299792458, GAP = 0.013, FRAG = 174, FOVH = 44, TELE = 62;
+  const DIETS = {
+    full: { msm: [254, 144, 234, 337], st: [25, 18], name: 'Full MSM4, 4 constellations' },
+    D0: { msm: [187, 173, 245], st: [25], name: 'GPS+GAL+BDS, all satellites' },
+    D1: { msm: [173, 173, 173], st: [25], name: 'GPS+GAL+BDS, max 10 satellites' },
+    D2: { msm: [144, 144, 144], st: [25], name: 'GPS+GAL+BDS, max 8 satellites' },
+    D3: { msm: [173, 173], st: [25], name: 'GPS+GAL, max 10 satellites' },
+    D4: { msm: [144, 144], st: [25], name: 'GPS+GAL, max 8 satellites' },
+  };
+  const BANDS = {
+    P: { f: 869.85e6, erp: 5, duty: 1, bw: [62500, 125000, 250000], ref: '§148' },
+    O: { f: 869.525e6, erp: 500, duty: 0.09, bw: [62500, 125000], ref: '§146' },
+  };
+  const dbm = mw => 10 * Math.log10(mw);
+  const lin = db => 10 ** (db / 10);
+
+  function symbols(sf, bw, n) {
+    const ldro = (1 << sf) / bw >= 0.016;
+    let fixed, num, den;
+    if (sf <= 6) { fixed = 12 + 6.25 + 8; num = 8 * n + 16 - 4 * sf + 20; den = 4 * sf; }
+    else { fixed = 12 + 4.25 + 8; num = 8 * n + 16 - 4 * sf + 8 + 20; den = ldro ? 4 * (sf - 2) : 4 * sf; }
+    return fixed + Math.ceil(Math.max(num, 0) / den) * 5;
+  }
+  const toa = (sf, bw, n) => symbols(sf, bw, n) * (1 << sf) / bw;
+  const paySym = (sf, bw, n) => symbols(sf, bw, n) - (12 + (sf <= 6 ? 6.25 : 4.25));
+  function frags(bytes) {
+    const out = [];
+    for (let left = bytes; left > 0; left -= FRAG) out.push(Math.min(left, FRAG) + FOVH);
+    return out;
+  }
+
+  // Packet error rate: Elshabrawy-Robert symbol error, CR 4/5 detects only.
+  const H = {};
+  function harm(sf) {
+    if (H[sf]) return H[sf];
+    let h = 0; for (let k = 1; k < (1 << sf); k++) h += 1 / k;
+    const r = Math.sqrt(h * h - Math.PI ** 2 / 12);
+    return (H[sf] = { r, a: Math.sqrt(r), b: Math.sqrt(h - r + 0.5) });
+  }
+  function erfc(x) { // Numerical Recipes erfcc, |rel err| < 1.2e-7
+    const z = Math.abs(x), t = 1 / (1 + 0.5 * z);
+    const r = t * Math.exp(-z * z - 1.26551223 + t * (1.00002368 + t * (0.37409196 + t * (0.09678418 +
+      t * (-0.18628806 + t * (0.27886807 + t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 + t * 0.17087277)))))))));
+    return x >= 0 ? r : 2 - r;
+  }
+  function perRaw(snr, sf, nsym) {
+    const h = harm(sf), g = (1 << sf) * lin(snr);
+    const ps = 0.5 * erfc((Math.sqrt(g) - h.a) / h.b / Math.SQRT2);
+    if (ps <= 0) return 0;
+    return -Math.expm1(nsym * Math.log1p(-Math.min(ps, 1 - 1e-16)));
+  }
+  const OFF = {};
+  function offset(sf, bw) {
+    const k = sf + '/' + bw;
+    if (k in OFF) return OFF[k];
+    const n = paySym(sf, bw, FRAG + FOVH);
+    let lo = -45, hi = 20;
+    for (let i = 0; i < 80; i++) { const m = (lo + hi) / 2; if (perRaw(m, sf, n) > 0.5) lo = m; else hi = m; }
+    return (OFF[k] = LIM[sf] - (lo + hi) / 2);
+  }
+  const per = (snr, sf, bw, n) => perRaw(snr - offset(sf, bw), sf, paySym(sf, bw, n));
+
+  // Exact flat-earth two-ray over medium-dry ground (ITU-R P.2040), vertical polarisation.
+  function field(el, n) {
+    const e = Math.abs(el), ce = Math.cos(e);
+    if (ce < 1e-9) return 0;
+    const elem = Math.abs(Math.cos(Math.PI / 2 * Math.sin(e)) / ce);
+    if (n <= 1) return elem;
+    const psi = Math.PI / 2 * Math.sin(e), d = n * Math.sin(psi);
+    return elem * (Math.abs(d) < 1e-12 ? 1 : Math.abs(Math.sin(n * psi) / d));
+  }
+  function twoRay(d, h1, h2, f, n1, rough = 0.02) {
+    const lam = C / f, k = 2 * Math.PI / lam, fg = f / 1e9;
+    const er = 15 * fg ** -0.1, sig = 0.035 * fg ** 1.63, ei = -60 * sig * lam;
+    const dh = h1 - h2, sh = h1 + h2, r1 = Math.hypot(d, dh), r2 = Math.hypot(d, sh);
+    const gr = Math.atan2(sh, d), s = Math.sin(gr), c = Math.cos(gr);
+    // sqrt(eps - c^2), complex
+    const ar = er - c * c, ai = ei, mod = Math.hypot(ar, ai);
+    let qr = Math.sqrt((mod + ar) / 2), qi = Math.sqrt((mod - ar) / 2); if (ai < 0) qi = -qi;
+    const nr = er * s - qr, ni = ei * s - qi, dr = er * s + qr, di = ei * s + qi, dd = dr * dr + di * di;
+    let gR = (nr * dr + ni * di) / dd, gI = (ni * dr - nr * di) / dd;
+    const g = Math.PI * rough * s / lam, rf = Math.exp(-8 * g * g); gR *= rf; gI *= rf;
+    const del = Math.atan2(dh, d);
+    const a1 = field(del, n1) * field(del, 1) / r1, a2 = field(gr, n1) * field(gr, 1) / r2;
+    const re = a1 * Math.cos(-k * r1) + a2 * (gR * Math.cos(-k * r2) - gI * Math.sin(-k * r2));
+    const im = a1 * Math.sin(-k * r1) + a2 * (gR * Math.sin(-k * r2) + gI * Math.cos(-k * r2));
+    return -20 * Math.log10(Math.max(Math.hypot(re, im) * lam / (4 * Math.PI), 1e-30));
+  }
+
+  // Rician power-gain quadrature: nodes in dB with weights summing to 1.
+  function bessI0(x) {
+    const ax = Math.abs(x);
+    if (ax < 3.75) { const y = (x / 3.75) ** 2; return 1 + y * (3.5156229 + y * (3.0899424 + y * (1.2067492 + y * (0.2659732 + y * (0.0360768 + y * 0.0045813))))); }
+    const y = 3.75 / ax;
+    return Math.exp(ax) / Math.sqrt(ax) * (0.39894228 + y * (0.01328592 + y * (0.00225319 + y * (-0.00157565 + y * (0.00916281 + y * (-0.02057706 + y * (0.02635537 + y * (-0.01647633 + y * 0.00392377))))))));
+  }
+  const FQ = {};
+  function fadeNodes(kdb) {
+    const key = kdb.toFixed(2);
+    if (FQ[key]) return FQ[key];
+    const K = lin(kdb), out = [];
+    let sum = 0;
+    for (let x = -40; x <= 12; x += 0.25) {
+      const g = lin(x), z = 2 * Math.sqrt(K * (K + 1) * g);
+      // log-space pdf to avoid overflow of I0 at large arguments
+      const lpdf = Math.log(K + 1) - K - (K + 1) * g + (z < 700 ? Math.log(bessI0(z)) : z - 0.5 * Math.log(2 * Math.PI * z));
+      const w = Math.exp(lpdf) * g * Math.LN10 / 10 * 0.25;
+      out.push([x, w]); sum += w;
+    }
+    out.forEach(p => (p[1] /= sum));
+    return (FQ[key] = out.filter(p => p[1] >= 1e-7));
+  }
+  // Gauss-Hermite (7 points) for a Gaussian interferer power in dBm.
+  const GH = [[-2.651961356835233, 0.000971781245099519], [-1.673551628767471, 0.05451558281912703],
+    [-0.816287882858965, 0.4256072526101278], [0, 0.8102646175568073], [0.816287882858965, 0.4256072526101278],
+    [1.673551628767471, 0.05451558281912703], [2.651961356835233, 0.000971781245099519]].map(([x, w]) => [x * Math.SQRT2, w / Math.sqrt(Math.PI)]);
+
+  const INTERF = {
+    none: null,
+    light: { occ: 0.01, b: 0.1, mu: -105, sd: 8 },
+    moderate: { occ: 0.05, b: 0.2, mu: -100, sd: 8 },
+    heavy: { occ: 0.2, b: 0.3, mu: -95, sd: 8 },
+  };
+
+  // Probability a packet of n bytes (airtime T) survives at mean SNR snr0 (dB) given fade x (dB).
+  function pktOk(snr0, x, noiseMw, sf, bw, n, T, itf) {
+    const s = snr0 + x, base = 1 - per(s, sf, bw, n);
+    if (!itf) return base;
+    const rate = -Math.log(1 - Math.min(itf.occ, 0.999999)) / itf.b;
+    const hit = 1 - Math.exp(-rate * (T + itf.b));
+    let withI = 0;
+    for (const [z, w] of GH) {
+      const ip = lin(itf.mu + itf.sd * z);
+      withI += w * (1 - per(s - 10 * Math.log10(1 + ip / noiseMw), sf, bw, n));
+    }
+    return (1 - hit) * base + hit * withI;
+  }
+
+  // Packet success against mean SNR, tabulated (0.05 dB grid from -40 to +40 dB).
+  const LO = -40, ST = 0.05, NT = 1601, TABS = new Map();
+  function okTable(sf, bw, n, T, noiseMw, itfKey) {
+    const key = [sf, bw, n, noiseMw.toExponential(6), itfKey].join();
+    let tb = TABS.get(key);
+    if (!tb) {
+      tb = new Float64Array(NT);
+      const itf = INTERF[itfKey];
+      for (let i = 0; i < NT; i++) tb[i] = pktOk(LO + i * ST, 0, noiseMw, sf, bw, n, T, itf);
+      TABS.set(key, tb);
+    }
+    return tb;
+  }
+  function look(tb, s) {
+    const p = (s - LO) / ST;
+    if (p <= 0) return tb[0];
+    if (p >= NT - 1) return tb[NT - 1];
+    const i = p | 0;
+    return tb[i] + (tb[i + 1] - tb[i]) * (p - i);
+  }
+
+  // Option -> derived traffic figures.
+  function traffic(o) {
+    const d = DIETS[o.diet];
+    const msmPk = d.msm.flatMap(frags), stPk = d.st.flatMap(frags);
+    const air = n => toa(o.sf, o.bw, n);
+    const msmAir = msmPk.reduce((a, n) => a + air(n), 0), stAir = stPk.reduce((a, n) => a + air(n), 0);
+    const burst = msmAir + GAP * (msmPk.length - 1);
+    return {
+      msmPk, stPk, burst, longest: Math.max(...msmPk.map(air)),
+      airtime: msmAir / o.interval + stAir / 10,
+    };
+  }
+
+  // Legal and practical checks; returns a list of failures (empty = lawful and workable).
+  function checks(o, t) {
+    const b = BANDS[o.band], out = [];
+    if (o.erp > b.erp + 1e-6) out.push(`e.r.p. ${o.erp.toFixed(0)} mW > ${b.erp} mW (${b.ref})`);
+    if (!b.bw.includes(o.bw)) out.push(`BW${o.bw / 1000} does not fit band ${o.band}`);
+    const cond = dbm(o.erp) - (o.gain - DIP) + o.cable;
+    if (cond > 22 + 1e-6) out.push(`needs ${cond.toFixed(1)} dBm conducted, SX1262 max is 22`);
+    if (o.band === 'O' && t.airtime > 0.09) out.push(`airtime ${(100 * t.airtime).toFixed(1)} % > the 9 % budget (10 % limit)`);
+    if (t.airtime > 0.95) out.push('the channel is full');
+    if (t.burst > 0.5 * o.interval) out.push('the burst takes more than half the interval');
+    return out;
+  }
+
+  // Everything a distance needs: returns {fresh, hold, up} probabilities.
+  function linkAt(o, t, env, d) {
+    const f = BANDS[o.band].f;
+    const loss = twoRay(d, env.h, env.hr, f, o.elements) + env.obstacle;
+    const shadow = env.z * env.sigma;
+    const nDown = -174 + 10 * Math.log10(o.bw) + NF;
+    const nUp = -174 + 10 * Math.log10(o.bw) + NF + o.cable;
+    const pDown = dbm(o.erp) + DIP - loss + DIP - shadow;
+    const pUp = dbm(o.robotErp) + DIP - loss + o.gain - shadow;
+    const snrD = pDown - nDown, snrU = pUp - nUp;
+    const nodes = fadeNodes(env.k);
+    // Fading is one value per coherence block (TC seconds of burst), independent between blocks.
+    const blocks = [];
+    let start = 0, cur = [];
+    for (const n of t.msmPk) {
+      const T = toa(o.sf, o.bw, n);
+      if (cur.length && start >= TC) { blocks.push(cur); cur = []; start = 0; }
+      cur.push([n, T]); start += T + GAP;
+    }
+    blocks.push(cur);
+    let pe = 1, pu = 0;
+    const nd = lin(nDown), nu = lin(nUp);
+    for (const blk of blocks) {
+      const tabs = blk.map(([n, T]) => okTable(o.sf, o.bw, n, T, nd, env.interference));
+      let pb = 0;
+      for (const [x, w] of nodes) {
+        let ok = w;
+        for (const tb of tabs) { ok *= look(tb, snrD + x); if (ok < 1e-12) break; }
+        pb += ok;
+      }
+      pe *= pb;
+    }
+    const tt = okTable(o.sf, o.bw, TELE, toa(o.sf, o.bw, TELE), nu, env.interference);
+    for (const [x, w] of nodes) pu += w * look(tt, snrU + x);
+    return { pe, pu, snrD };
+  }
+  function pAge(pe, interval, burst, limit) {
+    const L = limit - burst;
+    if (L <= 0) return 1;
+    const m = L / interval, fl = Math.floor(m), fr = m - fl, q = 1 - pe;
+    return (1 - fr) * q ** fl + fr * q ** (fl + 1);
+  }
+
+  const DISTANCES = []; for (let d = 25; d <= 16000; d *= 1.03) DISTANCES.push(d);
+
+  // Reach: the last distance before the criterion first fails.
+  function reach(o, env) {
+    const t = traffic(o);
+    let fresh = 0, hold = 0, up = 0, dF = true, dH = true, dU = true;
+    const rows = [];
+    for (const d of DISTANCES) {
+      const r = linkAt(o, t, env, d);
+      const pf = pAge(r.pe, o.interval, t.burst, env.age), ph = pAge(r.pe, o.interval, t.burst, 30);
+      if (dF && pf <= 0.01) fresh = d; else dF = false;
+      if (dH && ph <= 0.01) hold = d; else dH = false;
+      if (dU && r.pu >= 0.9) up = d; else dU = false;
+      rows.push([d, r.pe, pf, r.pu]);
+      if (!dF && !dH && !dU && r.pe < 1e-4 && r.pu < 1e-4) break;
+    }
+    return { fresh, hold, up, rows, t };
+  }
+
+  // Maximum path loss at the SNR limit (no fading or shadowing), for the exchange-rate readout.
+  const mpl = o => dbm(o.erp) + DIP + DIP - (-174 + 10 * Math.log10(o.bw) + NF + LIM[o.sf]);
+
+  return { setTC: v => (TC = v), DIETS, BANDS, INTERF, toa, frags, per, twoRay, traffic, checks, linkAt, pAge, reach, mpl, dbm, offset, fadeNodes };
+})();
+
+
+const DIP_ANT = { gain: 2.15, cable: 0.5, elements: 1 }, COL_ANT = { gain: 8.05, cable: 1, elements: 4 };
+const opt = (id, band, title, sf, bw, interval, diet, erp, ant) => ({ id, band, title, sf, bw, interval, diet, erp, ...ant, robotErp: Math.min(erp, 141) });
+const FIXED = [
+  opt('p-today', 'P', 'Band P, today', 5, 250000, 1, 'full', 5, DIP_ANT),
+  opt('p-sf7', 'P', 'Band P, SF7', 7, 125000, 2, 'D2', 5, DIP_ANT),
+  opt('p-sf8', 'P', 'Band P, SF8', 8, 125000, 5, 'D0', 5, DIP_ANT),
+  opt('p-sf7n', 'P', 'Band P, narrow SF7', 7, 62500, 3, 'D3', 5, DIP_ANT),
+  opt('p-sf9n', 'P', 'Band P, narrow SF9', 9, 62500, 10, 'D4', 5, DIP_ANT),
+  opt('o141-5', 'O', 'Band O, 141 mW', 5, 125000, 5, 'D1', 141, DIP_ANT),
+  opt('o141-3', 'O', 'Band O, 141 mW', 5, 125000, 3, 'D3', 141, DIP_ANT),
+  opt('o490-5', 'O', 'Band O, 490 mW', 5, 125000, 5, 'D1', 10 ** 2.69, COL_ANT),
+  opt('o490-3', 'O', 'Band O, 490 mW', 5, 125000, 3, 'D3', 10 ** 2.69, COL_ANT),
+  opt('o490-10', 'O', 'Band O, 490 mW, slow', 6, 62500, 10, 'D4', 10 ** 2.69, COL_ANT),
+];
+const ITF = {
+  none: ['None', 'A quiet channel: only receiver noise.'],
+  light: ['Light', 'Bursts 1 % of the time, 0.1 s long, around −105 dBm.'],
+  moderate: ['Moderate', 'Bursts 5 % of the time, 0.2 s long, around −100 dBm.'],
+  heavy: ['Heavy', 'Bursts 20 % of the time, 0.3 s long, around −95 dBm.'],
+};
+const COV = { 50: 0, 90: 1.2816, 95: 1.6449 };
+const DEFAULTS = { h: 5, obs: 0, itf: 'none', age: 10, cov: 90, sig: 4, hr: 0.3,
+  c: { band: 'O', ant: 'col', erp: 26.9, sf: 5, bw: 125000, diet: 'D4', interval: 3 } };
+const PRESETS = [
+  ['Open lawn', { h: 5, obs: 0, itf: 'none' }],
+  ['Hedges and trees', { h: 5, obs: 10, itf: 'light' }],
+  ['House in the way', { h: 5, obs: 20, itf: 'light' }],
+  ['Busy neighbourhood', { h: 5, obs: 10, itf: 'heavy' }],
+  ['Mast at 12 m', { h: 12, obs: 10, itf: 'light' }],
+];
+let S;
+try { S = JSON.parse(localStorage.getItem('rtk-range-calc') || 'null'); } catch (e) { S = null; }
+S = S && S.c ? { ...DEFAULTS, ...S, c: { ...DEFAULTS.c, ...S.c } } : structuredClone(DEFAULTS);
+const save = () => { try { localStorage.setItem('rtk-range-calc', JSON.stringify(S)); } catch (e) {} };
+
+const $ = id => document.getElementById(id);
+const nf1 = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 });
+const nfk = new Intl.NumberFormat('en-GB', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const km = d => d <= 0 ? 'under 25 m' : d < 1000 ? `${Math.round(d / 10) * 10} m` : d < 10000 ? `${nfk.format(d / 1000)} km` : `${Math.round(d / 1000)} km`;
+const kmShort = d => d <= 0 ? '—' : d < 1000 ? `${Math.round(d / 10) * 10} m` : `${nf1.format(d / 1000)} km`;
+const mw = x => x >= 10 ? `${Math.round(x)} mW` : `${nf1.format(x)} mW`;
+const pct = x => `${x < 0.1 ? nf1.format(100 * x) : Math.round(100 * x)} %`;
+const kOf = L => L <= 10 ? 9 - 0.6 * L : 3 - 0.3 * (L - 10);
+const obsText = L => L < 4 ? 'Clear line of sight across open lawn.' : L < 12 ? 'Hedges, young trees or a fence between base and robot.'
+  : L < 22 ? 'A house or dense trees in the way.' : 'Several walls or a wooded belt in the way.';
+const custom = () => {
+  const c = S.c, ant = c.ant === 'col' ? COL_ANT : DIP_ANT;
+  return opt('custom', c.band, 'Your setting', +c.sf, +c.bw, +c.interval, c.diet, 10 ** (c.erp / 10), ant);
+};
+const metaOf = (o, t) => `${mw(o.erp)}${o.elements > 1 ? ', collinear' : ''} · SF${o.sf}/BW${nf1.format(o.bw / 1000)} · ${o.diet} every ${o.interval} s · ${pct(t.airtime)} airtime`;
+
+// Controls
+const segs = (id, items, key, fmt) => {
+  $(id).innerHTML = items.map(v => `<button type="button" data-v="${v}">${fmt(v)}</button>`).join('');
+  $(id).addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S[key] = isNaN(+b.dataset.v) ? b.dataset.v : +b.dataset.v; update(); });
+};
+segs('itf', Object.keys(ITF), 'itf', v => ITF[v][0]);
+segs('age', [5, 10, 20], 'age', v => `${v} s`);
+segs('cov', [50, 90, 95], 'cov', v => `${v} %`);
+$('presets').innerHTML = PRESETS.map((p, i) => `<button type="button" data-i="${i}">${p[0]}</button>`).join('') + '<button type="button" data-i="reset">Reset</button>';
+$('presets').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.i === 'reset') S = structuredClone(DEFAULTS); else Object.assign(S, PRESETS[b.dataset.i][1]);
+  update();
+});
+for (const k of ['h', 'obs', 'sig', 'hr']) $(k).addEventListener('input', e => { S[k] = +e.target.value; update(); });
+$('c-sf').innerHTML = [5, 6, 7, 8, 9, 10, 11, 12].map(v => `<option>${v}</option>`).join('');
+$('c-diet').innerHTML = Object.entries(M.DIETS).map(([k, d]) => `<option value="${k}">${k}: ${d.name}</option>`).join('');
+const cmap = { 'c-band': 'band', 'c-ant': 'ant', 'c-sf': 'sf', 'c-bw': 'bw', 'c-diet': 'diet', 'c-int': 'interval', 'c-erp': 'erp' };
+for (const [id, k] of Object.entries(cmap)) $(id).addEventListener('input', e => { S.c[k] = k === 'band' || k === 'ant' || k === 'diet' ? e.target.value : +e.target.value; update(); });
+
+// Log distance scale
+const D0 = 100, D1 = 16000, xs = d => d <= D0 ? 0 : Math.min(100, 100 * Math.log(d / D0) / Math.log(D1 / D0));
+const TICKS = [100, 200, 500, 1000, 2000, 5000, 10000];
+$('axis').innerHTML = TICKS.map(d => `<span style="left:${xs(d)}%">${kmShort(d)}</span>`).join('');
+const gridHtml = `<div class="grid">${TICKS.map(d => `<s style="left:${xs(d)}%"></s>`).join('')}</div>`;
+const DB_MAX = 30;
+$('mech-axis').innerHTML = [0, 5, 10, 15, 20, 25, 30].map(v => `<span style="left:${100 * v / DB_MAX}%">${v ? '+' + v : 0} dB</span>`).join('');
+
+let results = [];
+const tip = $('tip');
+function showTip(i, x, y) {
+  const r = results[i]; if (!r) return;
+  const { o, t, R } = r;
+  tip.innerHTML = `<strong>${o.title}</strong><br>${metaOf(o, t)}<br>Link budget ${nf1.format(M.mpl(o))} dB at the sensitivity limit<br>`
+    + `Epoch burst ${Math.round(1000 * t.burst)} ms, longest packet ${Math.round(1000 * t.longest)} ms<br>`
+    + `Fresh to ${km(R.fresh)}, held to ${km(R.hold)}, uplink to ${km(R.up)}`
+    + (r.fails.length ? `<br>Not lawful or workable: ${r.fails.join('; ')}` : '');
+  tip.classList.add('on');
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.max(8, Math.min(innerWidth - w - 8, x + 14)) + 'px';
+  tip.style.top = (y + h + 20 > innerHeight ? y - h - 12 : y + 16) + 'px';
+}
+$('chart').addEventListener('pointermove', e => { const row = e.target.closest('.row'); if (row) showTip(+row.dataset.i, e.clientX, e.clientY); else tip.classList.remove('on'); });
+$('chart').addEventListener('pointerleave', () => tip.classList.remove('on'));
+$('chart').addEventListener('focusin', e => { const row = e.target.closest('.row'); if (row) { const b = row.getBoundingClientRect(); showTip(+row.dataset.i, b.left + 40, b.bottom - 8); } });
+$('chart').addEventListener('focusout', () => tip.classList.remove('on'));
+
+let env;
+function compute() {
+  env = { h: S.h, hr: S.hr, obstacle: S.obs, sigma: S.sig, z: COV[S.cov], k: kOf(S.obs), interference: S.itf, age: S.age };
+  return [...FIXED, custom()].map((o, i) => {
+    const R = M.reach(o, env), t = R.t;
+    return { i, o, t, R, fails: M.checks(o, t) };
+  });
+}
+
+function render() {
+  results = compute();
+  const lawful = results.filter(r => !r.fails.length);
+  const best = lawful.reduce((a, r) => (r.R.fresh > a.R.fresh || (r.R.fresh === a.R.fresh && r.R.hold > a.R.hold) ? r : a), lawful[0]);
+  const today = results[0], bestP = lawful.filter(r => r.o.band === 'P').reduce((a, r) => r.R.fresh > a.R.fresh ? r : a);
+  const color = o => o.id === 'custom' ? 'var(--c)' : o.band === 'P' ? 'var(--p)' : 'var(--o)';
+  $('chart').innerHTML = results.map(r => {
+    const { o, t, R } = r, col = color(o), cls = r === best ? ' best' : r.fails.length ? ' unlawful' : '';
+    const end = Math.max(xs(R.fresh), xs(R.hold));
+    const lab = R.fresh <= 0 ? (R.hold > 0 ? `held ${km(R.hold)}` : 'under 25 m') : R.hold > R.fresh && xs(R.hold) - xs(R.fresh) > 9 ? `${km(R.fresh)} · held ${km(R.hold)}` : km(R.fresh);
+    const labStyle = end > 80 ? `right:calc(${100 - end}% + 4px)` : `left:calc(${end}% + 4px)`;
+    return `<div class="row${cls}" role="listitem" tabindex="0" data-i="${r.i}" aria-label="${o.title}, ${metaOf(o, t)}: fresh to ${km(R.fresh)}, held to ${km(R.hold)}">
+<div><div class="name">${o.title}</div><div class="meta">${metaOf(o, t)}</div></div>
+<div class="track">${gridHtml}<i class="hold" style="width:${xs(R.hold)}%;background:${col}"></i><i style="width:${xs(R.fresh)}%;background:${col}"></i>${R.up > 0 ? `<i class="up" style="left:${xs(R.up)}%"></i>` : ''}<b style="${labStyle}">${lab}</b></div></div>`;
+  }).join('');
+
+  // Headline and figures
+  const ratio = today.R.fresh > 0 ? best.R.fresh / today.R.fresh : 0;
+  $('head').textContent = best.R.fresh <= 0 ? `No lawful setting keeps corrections ${S.age} s fresh here`
+    : best === today ? `Today's band P link is the best choice here, at ${km(best.R.fresh)}`
+    : `${best.o.title} keeps corrections fresh to ${km(best.R.fresh)}${ratio >= 1.15 ? `, ${nf1.format(ratio)} × today's link` : ''}`;
+  $('cond').textContent = `Corrections at most ${S.age} s old at ${S.cov} % of locations. Base antenna ${nf1.format(S.h)} m, ${S.obs ? S.obs + ' dB of obstacles' : 'open ground'}, ${S.itf === 'none' ? 'no' : ITF[S.itf][0].toLowerCase()} interference.`;
+  const figs = [
+    [km(today.R.fresh), "Today's link: band P, SF5/BW250, full corrections every second"],
+    [km(bestP.R.fresh), `Best lawful band P: ${bestP.o.title.replace('Band P, ', '')}, ${bestP.o.diet} every ${bestP.o.interval} s`],
+    [km(best.R.fresh), `Best lawful: ${best.o.title}, ${best.o.diet} every ${best.o.interval} s`],
+    [km(M.reach(best.o, { ...env, h: Math.min(2 * S.h, 30) }).fresh), `${best.o.title} with the base antenna at ${nf1.format(Math.min(2 * S.h, 30))} m instead`],
+  ];
+  $('figs').innerHTML = figs.map(([n, s]) => `<div class="fig"><div class="num">${n}</div><span>${s}</span></div>`).join('');
+
+  // Custom checks
+  const cu = results[results.length - 1];
+  $('c-out').className = 'checks ' + (cu.fails.length ? 'fail' : 'ok');
+  $('c-out').innerHTML = (cu.fails.length ? `<strong>Not lawful or not workable</strong><ul>${cu.fails.map(f => `<li>${f}</li>`).join('')}</ul>`
+    : `<strong>Lawful and workable</strong>`) + `<div style="color:var(--mute)">Airtime ${pct(cu.t.airtime)} · burst ${Math.round(1000 * cu.t.burst)} ms · link budget ${nf1.format(M.mpl(cu.o))} dB · fresh to ${km(cu.R.fresh)}</div>`;
+
+  // Mechanism rows: dB over today's link split into power and modulation
+  const ref = M.mpl(today.o), refPow = M.dbm(today.o.erp);
+  $('mech').innerHTML = results.map(r => {
+    const { o, t } = r, pw = M.dbm(o.erp) - refPow, md = M.mpl(o) - ref - pw;
+    const a = Math.max(0, pw), b = Math.max(0, md);
+    return `<div class="row"><div><div class="name">${o.title}</div><div class="meta">SF${o.sf}/BW${nf1.format(o.bw / 1000)} · ${o.diet} every ${o.interval} s</div></div>
+<div class="track">${'<div class="grid">' + [5, 10, 15, 20, 25].map(v => `<s style="left:${100 * v / DB_MAX}%"></s>`).join('') + '</div>'}<i class="pw" style="width:${100 * Math.min(a, DB_MAX) / DB_MAX}%"></i><i class="md" style="left:${100 * Math.min(a, DB_MAX) / DB_MAX}%;width:${100 * Math.min(b, DB_MAX - Math.min(a, DB_MAX)) / DB_MAX}%;border-radius:0 4px 4px 0"></i><b style="${100 * Math.min(a + b, DB_MAX) / DB_MAX > 80 ? `right:calc(${100 - 100 * Math.min(a + b, DB_MAX) / DB_MAX}% + 4px)` : `left:calc(${100 * Math.min(a + b, DB_MAX) / DB_MAX}% + 4px)`}">${pw + md >= 0 ? '+' : ''}${nf1.format(pw + md)} dB</b></div>
+<div class="airc"><div class="air"><i style="width:${Math.min(100, 100 * t.airtime)}%"></i>${o.band === 'O' ? '<s style="left:9%"></s>' : ''}</div><b>${pct(t.airtime)}</b></div></div>`;
+  }).join('');
+
+  // Why: live numbers
+  const itf = M.INTERF[S.itf];
+  const hit = T => itf ? 1 - Math.exp(-(-Math.log(1 - itf.occ) / itf.b) * (T + itf.b)) : 0;
+  const shortT = M.toa(5, 125000, 218), longT = M.toa(8, 125000, 218);
+  const bp = 4 * Math.PI * S.h * S.hr / (299792458 / 869.6e6);
+  $('why').innerHTML = [
+    ['+3.1 dB', 'per doubling of airtime', 'Halving the bandwidth or raising the spreading factor by one doubles every packet and buys about 3 dB. Band P has no airtime cap, so it can keep going, but the corrections must still arrive every few seconds: past SF7 to SF8 the channel is full.'],
+    [`+${nf1.format(10 * Math.log10(141 / 5))} to +${nf1.format(26.9 - 10 * Math.log10(5))} dB`, 'from band O power, for no extra airtime', 'Band O allows 100 times the power of band P. The SX1262 gives +22 dBm, so a dipole reaches 141 mW and an 8 dBi collinear at the base 490 mW. The price is the 10 % hour, which the corrections must fit: D3 every 3 s uses 8.4 %.'],
+    [itf ? `${pct(hit(shortT))} vs ${pct(hit(longT))}` : 'Long packets', itf ? 'of full fragments meet a burst, SF5 vs SF8 at 125 kHz' : 'meet more interference', `A packet is hit when any part of it overlaps a burst, so longer packets are hit more often${itf ? '' : ' (pick an interference level to see the numbers)'}. Slower modulation helps only against noise; more power also lifts the signal over the interferer.`],
+    [`${km(bp)}`, 'where the ground reflection takes over', `Beyond about ${km(bp)} (for these heights) the signal falls 12 dB per doubling of distance, so 1 dB buys about 6 % more range and 6 dB buys 41 %. Raising the base antenna is the cheapest dB there is.`],
+  ].map(([n, h, p]) => `<div><span class="num">${n}</span><h3>${h}</h3><p>${p}</p></div>`).join('');
+
+  // Table view
+  $('tbl').innerHTML = `<thead><tr><th>Setting</th><th>Radio</th><th class="r">Airtime</th><th class="r">Budget</th><th class="r">Fresh</th><th class="r">Held</th><th class="r">Uplink</th><th>Lawful</th></tr></thead><tbody>`
+    + results.map(({ o, t, R, fails }) => `<tr><td>${o.title}</td><td>${mw(o.erp)} · SF${o.sf}/BW${nf1.format(o.bw / 1000)} · ${o.diet} / ${o.interval} s</td><td class="r">${pct(t.airtime)}</td><td class="r">${nf1.format(M.mpl(o))} dB</td><td class="r">${km(R.fresh)}</td><td class="r">${km(R.hold)}</td><td class="r">${km(R.up)}</td><td>${fails.length ? fails.join('; ') : 'yes'}</td></tr>`).join('') + '</tbody>';
+}
+
+function syncControls() {
+  for (const k of ['h', 'obs', 'sig', 'hr']) $(k).value = S[k];
+  $('h-v').textContent = `${nf1.format(S.h)} m`;
+  $('obs-v').textContent = `${S.obs} dB`;
+  $('obs-t').textContent = `${obsText(S.obs)} Direct-ray K factor ${nf1.format(kOf(S.obs))} dB.`;
+  $('sig-v').textContent = `${nf1.format(S.sig)} dB`;
+  $('hr-v').textContent = `${nf1.format(S.hr)} m`;
+  for (const [id, key] of [['itf', 'itf'], ['age', 'age'], ['cov', 'cov']])
+    for (const b of $(id).children) b.setAttribute('aria-pressed', String(b.dataset.v == S[key]));
+  $('itf-v').textContent = ITF[S.itf][0]; $('itf-t').textContent = ITF[S.itf][1];
+  $('age-v').textContent = `${S.age} s`; $('cov-v').textContent = `${S.cov} %`;
+  for (const [id, k] of Object.entries(cmap)) $(id).value = String(S.c[k]);
+  $('c-erp-v').textContent = `${nf1.format(10 ** (S.c.erp / 10))} mW (${nf1.format(S.c.erp)} dBm)`;
+}
+
+let queued = false;
+function update() {
+  syncControls(); save();
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(() => { queued = false; render(); });
+}
+syncControls(); render();
+}
+</script>
+</body>
+</html>

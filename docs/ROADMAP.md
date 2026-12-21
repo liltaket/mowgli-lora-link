@@ -32,6 +32,10 @@ The repository now includes:
    deterministic-loss replay without fabricating a real capture.
 5. Example configs and systemd units for base, robot, and the optional Mowgli
    RTCM adapter.
+6. Optional OSCORE-authenticated high-level commands (`stop`, `home`, opt-in
+   `start`) from a loopback base API to MowgliNext `HighLevelControl`, robot
+   telemetry v2 from typed Mowgli topics, and a half-duplex uplink window.
+   All of it is off by default.
 
 These paths are software-tested. They have not yet completed Raspberry Pi HIL
 or a real GNSS correction capture.
@@ -46,12 +50,12 @@ or a real GNSS correction capture.
    is not an approved continuous RF operating point.
 3. Feed a real base capture through record/replay and prove Universal GNSS
    forwarding plus receiver correction use on the robot.
-4. Add real telemetry from the verified typed Mowgli topics. Emergency, blade,
-   and localization state require a versioned telemetry extension; undefined
-   status bits must not be reused.
-5. Implement the reviewed OSCORE authentication/replay design before mapping
-   any radio request to Mowgli behavior. Then allowlist high-level semantics
-   only; never emit motor PWM, blade PWM, `/cmd_vel`, or bypass local safety.
+4. Verify telemetry v2 and authenticated commands on a real robot: adapter
+   QoS against live publishers, `HighLevelControl` behaviour, command latency
+   and ACK loss over the air, restart and power-loss recovery. Blade and
+   localization state would need a further telemetry version.
+5. Keep the command scope to allowlisted high-level semantics; never emit
+   motor PWM, blade PWM, `/cmd_vel`, or bypass local safety.
 6. Complete occupied-bandwidth/ERP/emission measurements and the selected
    EU868/RED path before continuous outdoor operation.
 

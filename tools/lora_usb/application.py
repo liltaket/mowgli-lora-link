@@ -1,7 +1,10 @@
 """Mowgli Application Protocol v1 prototype.
 
 The STOP message implemented here changes only an in-memory mock state. It is
-not a physical mower action or a safety-rated emergency stop.
+not a physical mower action or a safety-rated emergency stop. Real high-level
+commands use the OSCORE-protected SECURE_REQUEST/SECURE_RESPONSE types, whose
+cryptography lives in ``host.mowgli_lora.secure``; this module only defines
+their dependency-free plaintext layouts.
 """
 
 from __future__ import annotations
@@ -22,7 +25,11 @@ HELLO = 0x01
 STOP_REQUEST = 0x10
 COMMAND_ACK = 0x11
 TELEMETRY = 0x20
+TELEMETRY_V2 = 0x21
 RTCM_FRAGMENT = 0x30
+CHALLENGE = 0x40
+SECURE_REQUEST = 0x50
+SECURE_RESPONSE = 0x51
 
 ROLE_BASE = 1
 ROLE_ROBOT = 2
@@ -48,7 +55,48 @@ REASSEMBLY_TIMEOUT_S = 0.600
 RTCM_TRANSPORT_TTL_MS = 1000
 
 UNKNOWN_I32 = -(2**31)
+UNKNOWN_I16 = -(2**15)
 UNKNOWN_U16 = 0xFFFF
+UNKNOWN_U8 = 0xFF
+
+TELEMETRY_V2_FIXED_SIZE = 20
+MAX_STATE_NAME_SIZE = 32
+STATE_NAME_ALPHABET = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+
+CHALLENGE_VALUE_SIZE = 8
+CHALLENGE_BODY_SIZE = 15
+CHALLENGE_FLAG_COMMANDS_READY = 1 << 0
+CHALLENGE_FLAG_EXECUTOR_READY = 1 << 1
+_CHALLENGE_FLAGS = CHALLENGE_FLAG_COMMANDS_READY | CHALLENGE_FLAG_EXECUTOR_READY
+
+# Plaintext carried inside an OSCORE-protected CoAP message. These logical
+# command codes are deliberately not MowgliNext HighLevelControl numbers; only
+# the robot-side executor maps them, and only for this fixed set.
+SECURE_PAYLOAD_VERSION = 1
+COMMAND_ID_SIZE = 8
+COMMAND_PAYLOAD_SIZE = 18
+ACK_PAYLOAD_SIZE = 10
+MAX_COMMAND_EXPIRY_MS = 5000
+COMMAND_CODES = {"stop": 1, "home": 2, "start": 3}
+COMMAND_NAMES = {code: name for name, code in COMMAND_CODES.items()}
+
+RESULT_APPLIED = 0
+RESULT_REJECTED_NOT_ALLOWED = 1
+RESULT_EXPIRED = 2
+RESULT_STALE = 3
+RESULT_WRONG_TARGET = 4
+RESULT_FAILED_SERVICE_CALL = 5
+RESULT_BUSY = 6
+RESULT_NAMES = {
+    RESULT_APPLIED: "applied",
+    RESULT_REJECTED_NOT_ALLOWED: "rejected_not_allowed",
+    RESULT_EXPIRED: "expired",
+    RESULT_STALE: "stale",
+    RESULT_WRONG_TARGET: "wrong_target",
+    RESULT_FAILED_SERVICE_CALL: "failed_service_call",
+    RESULT_BUSY: "busy",
+}
+RESULT_CODES = {name: code for code, name in RESULT_NAMES.items()}
 
 RTCM_OBSERVATION_SIZES = {1077: 446, 1087: 226, 1097: 446, 1127: 586}
 RTCM_STATIC_SIZES = {1005: 25, 1230: 18}
@@ -220,6 +268,194 @@ def decode_telemetry(body: bytes) -> TelemetrySample:
     if values[-1] != 0:
         raise ApplicationError("telemetry reserved field")
     return TelemetrySample(*values[:-1])
+
+
+@dataclass(frozen=True)
+class TelemetryV2:
+    """Robot status; every field has an explicit unknown sentinel."""
+
+    battery_mv: int = UNKNOWN_U16
+    battery_percent: int = UNKNOWN_U8
+    latitude_e7: int = UNKNOWN_I32
+    longitude_e7: int = UNKNOWN_I32
+    speed_mm_s: int = UNKNOWN_I16
+    fix_type: int = UNKNOWN_U8
+    satellites: int = UNKNOWN_U8
+    rtcm_age_ms: int = UNKNOWN_U16
+    high_level_state: int = UNKNOWN_U8
+    emergency: int = UNKNOWN_U8
+    state_name: str = ""
+
+
+def _check_telemetry_v2(sample: TelemetryV2) -> bytes:
+    if not (sample.battery_percent == UNKNOWN_U8 or 0 <= sample.battery_percent <= 100):
+        raise ApplicationError("telemetry v2 battery percent")
+    if not (
+        sample.latitude_e7 == UNKNOWN_I32
+        or -900_000_000 <= sample.latitude_e7 <= 900_000_000
+    ):
+        raise ApplicationError("telemetry v2 latitude")
+    if not (
+        sample.longitude_e7 == UNKNOWN_I32
+        or -1_800_000_000 <= sample.longitude_e7 <= 1_800_000_000
+    ):
+        raise ApplicationError("telemetry v2 longitude")
+    if sample.emergency not in (0, 1, UNKNOWN_U8):
+        raise ApplicationError("telemetry v2 emergency")
+    try:
+        name = sample.state_name.encode("ascii")
+    except (AttributeError, UnicodeEncodeError) as exc:
+        raise ApplicationError("telemetry v2 state name") from exc
+    if len(name) > MAX_STATE_NAME_SIZE or not set(name) <= STATE_NAME_ALPHABET:
+        raise ApplicationError("telemetry v2 state name")
+    return name
+
+
+def encode_telemetry_v2(sample: TelemetryV2) -> bytes:
+    name = _check_telemetry_v2(sample)
+    try:
+        fixed = struct.pack(
+            ">HBiihBBHBB",
+            sample.battery_mv,
+            sample.battery_percent,
+            sample.latitude_e7,
+            sample.longitude_e7,
+            sample.speed_mm_s,
+            sample.fix_type,
+            sample.satellites,
+            sample.rtcm_age_ms,
+            sample.high_level_state,
+            sample.emergency,
+        )
+    except struct.error as exc:
+        raise ApplicationError("telemetry v2 field range") from exc
+    return fixed + bytes((len(name),)) + name
+
+
+def decode_telemetry_v2(body: bytes) -> TelemetryV2:
+    if len(body) < TELEMETRY_V2_FIXED_SIZE:
+        raise ApplicationError("telemetry v2 body")
+    name_length = body[TELEMETRY_V2_FIXED_SIZE - 1]
+    if len(body) != TELEMETRY_V2_FIXED_SIZE + name_length:
+        raise ApplicationError("telemetry v2 length")
+    values = struct.unpack_from(">HBiihBBHBB", body)
+    name = body[TELEMETRY_V2_FIXED_SIZE:]
+    if not set(name) <= STATE_NAME_ALPHABET:
+        raise ApplicationError("telemetry v2 state name")
+    sample = TelemetryV2(*values, state_name=name.decode("ascii"))
+    _check_telemetry_v2(sample)
+    return sample
+
+
+@dataclass(frozen=True)
+class Challenge:
+    """Unauthenticated robot freshness hint; proven only inside OSCORE."""
+
+    target: int
+    value: bytes
+    valid_for_ms: int
+    flags: int = 0
+
+
+def encode_challenge(challenge: Challenge) -> bytes:
+    if not 0 < challenge.target <= 0xFFFFFFFF:
+        raise ApplicationError("challenge target")
+    if (
+        not isinstance(challenge.value, bytes)
+        or len(challenge.value) != CHALLENGE_VALUE_SIZE
+    ):
+        raise ApplicationError("challenge value")
+    if not 0 < challenge.valid_for_ms <= 0xFFFF:
+        raise ApplicationError("challenge validity")
+    if challenge.flags & ~_CHALLENGE_FLAGS:
+        raise ApplicationError("challenge flags")
+    return (
+        struct.pack(">I", challenge.target)
+        + challenge.value
+        + struct.pack(">HB", challenge.valid_for_ms, challenge.flags)
+    )
+
+
+def decode_challenge(body: bytes) -> Challenge:
+    if len(body) != CHALLENGE_BODY_SIZE:
+        raise ApplicationError("challenge body")
+    (target,) = struct.unpack_from(">I", body)
+    valid_for_ms, flags = struct.unpack_from(">HB", body, 12)
+    challenge = Challenge(target, body[4:12], valid_for_ms, flags)
+    encode_challenge(challenge)
+    return challenge
+
+
+@dataclass(frozen=True)
+class CommandPayload:
+    """Plaintext of an OSCORE-protected command request."""
+
+    command_id: bytes
+    command: int
+    target: int
+    issued_ms: int
+    expiry_ms: int
+
+
+def encode_command_payload(payload: CommandPayload) -> bytes:
+    if (
+        not isinstance(payload.command_id, bytes)
+        or len(payload.command_id) != COMMAND_ID_SIZE
+        or payload.command_id == bytes(COMMAND_ID_SIZE)
+    ):
+        raise ApplicationError("command id")
+    if payload.command not in COMMAND_NAMES:
+        raise ApplicationError("command code")
+    if not 0 < payload.target <= 0xFFFFFFFF:
+        raise ApplicationError("command target")
+    if not 0 <= payload.issued_ms <= 0xFFFF:
+        raise ApplicationError("command issued time")
+    if not 0 < payload.expiry_ms <= MAX_COMMAND_EXPIRY_MS:
+        raise ApplicationError("command expiry")
+    return (
+        bytes((SECURE_PAYLOAD_VERSION,))
+        + payload.command_id
+        + struct.pack(
+            ">BIHH",
+            payload.command,
+            payload.target,
+            payload.issued_ms,
+            payload.expiry_ms,
+        )
+    )
+
+
+def decode_command_payload(raw: bytes) -> CommandPayload:
+    if len(raw) != COMMAND_PAYLOAD_SIZE or raw[0] != SECURE_PAYLOAD_VERSION:
+        raise ApplicationError("command payload")
+    command, target, issued_ms, expiry_ms = struct.unpack_from(">BIHH", raw, 9)
+    payload = CommandPayload(raw[1:9], command, target, issued_ms, expiry_ms)
+    encode_command_payload(payload)
+    return payload
+
+
+@dataclass(frozen=True)
+class AckPayload:
+    """Plaintext of an OSCORE-protected response, bound to one request."""
+
+    command_id: bytes
+    result: int
+
+
+def encode_ack_payload(ack: AckPayload) -> bytes:
+    if not isinstance(ack.command_id, bytes) or len(ack.command_id) != COMMAND_ID_SIZE:
+        raise ApplicationError("ack command id")
+    if ack.result not in RESULT_NAMES:
+        raise ApplicationError("ack result")
+    return bytes((SECURE_PAYLOAD_VERSION,)) + ack.command_id + bytes((ack.result,))
+
+
+def decode_ack_payload(raw: bytes) -> AckPayload:
+    if len(raw) != ACK_PAYLOAD_SIZE or raw[0] != SECURE_PAYLOAD_VERSION:
+        raise ApplicationError("ack payload")
+    ack = AckPayload(raw[1:9], raw[9])
+    encode_ack_payload(ack)
+    return ack
 
 
 def encode_stop(request: StopRequestBody) -> bytes:

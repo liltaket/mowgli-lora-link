@@ -9,15 +9,39 @@ description = "Linux host services and tools for the Mowgli USB-LoRa link"
 requires-python = ">=3.10"
 dependencies = ["pyserial>=3.5", "PyYAML>=6.0"]
 
+[project.optional-dependencies]
+# Authenticated commands (OSCORE, RFC 8613). Only aiocoap's OSCORE module is
+# used; its network stack and EDHOC/group extras are not needed.
+secure = [
+    "aiocoap==0.4.17",
+    "cbor2==6.3.0",
+    "cryptography==51.0.1",
+    "filelock==4.1.0",
+]
+
 [project.scripts]
 mowgli-lora-base = "host.mowgli_lora.service:main_base"
 mowgli-lora-robot = "host.mowgli_lora.service:main_robot"
 mowgli-lora-service-bench = "host.mowgli_lora.service_bench:main"
+mowgli-lora-soak = "host.mowgli_lora.soak:main"
 mowgli-lora-rtcm-inspect = "host.mowgli_lora.rtcm_tool:main_inspect"
 mowgli-lora-rtcm-compare = "host.mowgli_lora.rtcm_tool:main_compare"
 mowgli-lora-rtcm-record = "host.mowgli_lora.rtcm_tool:main_record"
 mowgli-lora-rtcm-replay = "host.mowgli_lora.rtcm_tool:main_replay"
 mowgli-lora-mowgli-rtcm = "host.mowgli_lora.mowgli_ros:main"
+mowgli-lora-pair = "host.mowgli_lora.pair:main"
+mowgli-base-station = "host.mowgli_base.app:entry_point"
 
 [tool.setuptools]
-packages = ["host", "host.mowgli_lora", "tools", "tools.lora_usb"]
+packages = [
+    "host",
+    "host.mowgli_base",
+    "host.mowgli_lora",
+    "tools",
+    "tools.lora_usb",
+    "tools.rf_sim",
+]
+
+[tool.setuptools.package-data]
+"host.mowgli_base" = ["static/*"]
+"tools.rf_sim" = ["scenarios/*.yaml"]

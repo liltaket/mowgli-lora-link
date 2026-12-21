@@ -18,11 +18,23 @@ def main():
         "--count", type=int, default=0, help="bounded runs; omit for interactive q/quit"
     )
     p.add_argument("--interval", type=float, default=2.0)
+    p.add_argument(
+        "--allow-legacy-profile",
+        action="store_true",
+        help="permit modems still running the legacy 868.3 MHz profile 1 "
+        "(bounded bench runs only; not lawful for continuous use)",
+    )
     a = p.parse_args()
     base = robot = None
     try:
         base, robot = ModemClient(a.base_port), ModemClient(a.robot_port)
         bi, ri = base.hello(), robot.hello()
+        for role, hello in (("base", bi), ("robot", ri)):
+            print(
+                check_bench_profile(
+                    role, parse_info(hello.payload)[5], a.allow_legacy_profile
+                )
+            )
         print(f"PROTOTYPE MOCK BENCH ready base={a.base_port} robot={a.robot_port}")
         print(
             f"  base INFO {parse_info(bi.payload)}\n  robot INFO {parse_info(ri.payload)}"
@@ -124,7 +136,13 @@ def main():
         )
         if failures:
             return 2
-    except (ModemError, TimeoutError, OSError, KeyboardInterrupt) as exc:
+    except (
+        ModemError,
+        ProtocolError,
+        TimeoutError,
+        OSError,
+        KeyboardInterrupt,
+    ) as exc:
         print(f"bench stopped: {exc}", file=sys.stderr)
         return 2
     finally:
