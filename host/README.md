@@ -326,7 +326,7 @@ mowgli-lora-soak --base-port <BASE_PORT> --robot-port <ROBOT_PORT> \
 ```
 
 It reads each modem's `profile_id` first. The legacy 868.3 MHz profile 1 keeps
-the 30 s / 1 Hz limits; they are lifted only for band-P profiles 2 and 3, and
+the 30 s / 1 Hz limits; they are lifted only for profiles 2, 3 and 5, and
 unknown profiles are refused. `--synthetic` uses transport-valid fixtures, not
 real corrections. The report is rewritten every `--checkpoint-s` seconds; only
 a finished run can pass. The step-by-step procedure is in
@@ -401,6 +401,10 @@ returns HTTP 503 with `reason: radio_profile_not_allowed`, and the counter
 `radio_spreading_factor`, `radio_tx_power_dbm`, `radio_antenna_gain_cdbi`,
 `radio_cable_loss_cdb` and `radio_erp_cdbm` (hundredths of dBm, computed by the
 firmware from declared values, not measured) expose the active configuration.
+
+The 2.4 GHz profile 5 (`modem_2g4`) must be allowed explicitly
+(`allowed_profiles: [5]`) and needs the thinned filter in
+[BASE_STATION.md](../docs/BASE_STATION.md#optional-the-24-ghz-lane).
 
 The band O profile 4 (`modem_band_o`) must be allowed explicitly
 (`allowed_profiles: [4]`). A modem that reports profile 4 without the

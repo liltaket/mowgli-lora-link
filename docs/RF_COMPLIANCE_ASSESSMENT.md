@@ -242,7 +242,8 @@ Risks that must be measured before relying on band P:
 - **Different radio.** 2.4 GHz LoRa (SX1280/LR1121) under PTSFS §186
   (25 mW e.i.r.p., no access rule) or §188 (100 mW, wideband data with
   EN 300 328 adaptivity) has no duty-cycle limit and more bandwidth. It needs
-  new hardware and gives shorter range.
+  new hardware. Added later: an opt-in profile under §186, with simulated
+  ranges, is described in [LANE_2G4.md](research/LANE_2G4.md).
 
 ### Plan B: LBT + AFA across many channels in 863–868.6 MHz
 

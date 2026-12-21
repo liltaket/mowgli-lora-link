@@ -80,12 +80,21 @@ evidence behind each statement is labelled:
   3. Keep NTRIP over Wi-Fi or LTE as the full-rate path wherever the robot
      has it.
 
+## Decision
+
+2026-12-21: development continues on the 2.4 GHz lane, profile 5
+([LANE_2G4.md](LANE_2G4.md)). It has no airtime limit, so corrections go out
+every second at three times band P's radiated power. Accepted costs: new
+modem boards, two constellations instead of four, and shorter reach through
+dense woodland. Bands P and O stay available for the SX1262 boards.
+
 ## The legal frame
 
 | Lane | Rule | Must be enforced | Built |
 | --- | --- | --- | --- |
 | Band P 869.7–870.0 MHz | PTSFS 2025:1 §148: 5 mW e.r.p., ≤ 300 kHz, no duty cycle [L] | e.r.p. cap, frequency and bandwidth lock | Profiles 2 and 3; compile-time e.r.p. guard [T] |
 | Band O 869.40–869.65 MHz | §146: 500 mW e.r.p., ≤ 250 kHz, ≤ 10 % airtime per rolling hour per transmitter [L] | e.r.p. cap; airtime governor in the modem | Profile 4 (`modem_band_o`); e.r.p. guard at 500 mW; governor at 9 % with a flash ledger across resets [T] |
+| 2400–2483.5 MHz | §186: 25 mW e.i.r.p., no duty cycle [L] | e.i.r.p. cap, frequency lock | Profile 5 (`modem_2g4`) for SX1280 boards; guard at 25 mW [T] |
 | 865–868 MHz data network | §140: 500 mW, four channels, ≤ 10 % for a network access point, power control required [L] | Adaptive power control | Not built: whether one base and one robot form a "data network" is open |
 
 - **Duty cycle** is counted per transmitter and per band over any continuous
@@ -182,13 +191,14 @@ Band O also brings costs that no simulation covers:
 - **Restarts.** After a reset the modem resumes from its flash ledger. Only
   without a usable record (the first boot of an image) does it wait an hour.
 
-## What is built on this branch
+## What is built
 
 All of it is software-tested only [T]:
 
 - **Firmware.**
   - Rx boosted gain in every profile.
   - The band O profile with its e.r.p. guard.
+  - The 2.4 GHz profile for SX1280 boards with its e.i.r.p. guard.
   - The airtime governor with a write-ahead flash ledger, tested in host
     simulation with resets and power loss.
 - **Base.**
@@ -233,12 +243,9 @@ Before any lane is used 24/7:
 
 ## Open decisions
 
-- **Which lane to deploy first.** Band P with a high antenna, or straight to
-  band O.
-- **Which band O diet.** Three constellations every 5 s (more satellites,
+- **Which band O diet**, if band O is used. Three constellations every 5 s (more satellites,
   more margin under the budget), or GPS + Galileo every 3 s (fresher
   corrections, little budget margin). The trade study favours GPS + Galileo
   every 3 s for range and against interference.
 - **Whether to pursue a slow band P profile at all.** Band O gives about
   twice its gain in dB, and slow profiles suffer most from interference.
-- **Publishing.** When to push this branch and open draft pull requests.

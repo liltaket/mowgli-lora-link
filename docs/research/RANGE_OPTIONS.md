@@ -37,7 +37,9 @@ What does not help enough:
 
 - Generic compression saves 0–16 % per epoch [M].
 - 874–876 and 915–921 MHz are not licence-exempt in Sweden.
-- 2.4 GHz needs new hardware and gives less range.
+- 2.4 GHz needs new hardware and gives less range than band O, but more than
+  band P except through dense vegetation, without an airtime limit. It was
+  worked out later, in [LANE_2G4.md](LANE_2G4.md).
 - PMR446 allows only handheld equipment.
 - A relay helps only where a building or terrain blocks the path.
 

@@ -87,7 +87,8 @@ PTSFS 2025:1 chapter 3 and the harmonised standards.
 | Band O plus band P | EN 300 220-2 4.4.3.2; Decision (EU) 2025/105 | Each band's own rule | A separate band O budget; band chosen per packet | Sound [H on the EU text, M on the Swedish reading] |
 | 865–868 MHz data network | §140; EN 303 659 | 500 mW; four 200 kHz channels; network access point ≤10 % | Automatic power control (or equivalent); duty cycle | Possible; is one base and one robot a "datanät"? [M] |
 | Band Q, polite route | §149; EN 300 220-2 4.6 | 25 mW; 300 kHz; 100 s per hour | Listen before talk | Not worth it: sparse band P gains as much without a limit [H] |
-| 2.4 GHz LoRa | §186 / §188 | 25 mW e.i.r.p. / 10 mW per MHz for non-hopping | e.i.r.p. cap | New hardware, less range [M] |
+| 2.4 GHz LoRa, non-specific | §186 | 25 mW e.i.r.p.; no access, airtime or bandwidth rule. ERC/REC 70-03 annex 1 and EN 300 440 give 10 mW, so 25 mW is a Swedish limit | e.i.r.p. cap; frequency lock | Sound [H]; new hardware, see [LANE_2G4.md](LANE_2G4.md) |
+| 2.4 GHz LoRa, wideband data | §188; EN 300 328 | 100 mW e.i.r.p. with hopping, otherwise 10 mW per MHz | Adaptive hopping, at most 60 ms channel occupancy | Does not fit packets of up to 170 ms [H] |
 | Licence | Lag 2022:482 3 kap. | Set by the licence | Licence conditions | No route found to 500 mW without a duty cycle near 869 MHz [M] |
 
 ### Band O in detail

@@ -389,6 +389,50 @@ Suggestions for the Mowgli Connect project (not changed here):
 - Document that the generic profile has no WebSocket throttle and that quick
   tunnels cannot carry server-sent events.
 
+## Optional: the 2.4 GHz lane
+
+2482.3 MHz at up to 25 mW e.i.r.p., with no airtime limit. In simulation it
+reaches about twice as far as band P across open ground and past a house, but
+less far through trees; see [the study](research/LANE_2G4.md). Nothing on this
+lane has been flashed or measured yet. Before switching:
+
+1. **Both modems are SX1280PA boards with the `modem_2g4` image**, built with
+   the real antenna and cable declared
+   ([HARDWARE.md](HARDWARE.md#the-24-ghz-board-and-its-build-flags)). Never
+   transmit without an antenna.
+2. **Both hosts allow profile 5**, in `base.yaml` and in the robot's
+   `robot.yaml`:
+
+   ```yaml
+   radio:
+     allowed_profiles: [5]
+   ```
+3. **The base sends GPS + Galileo only.** The full four-constellation set needs
+   more airtime than there is. This diet needs about 35 % in the planning
+   model:
+
+   ```yaml
+   rtcm:
+     filter:
+       preset: msm4
+       constellations: [GPS, Galileo]
+       signals:
+         GPS: [1C, 2W]
+         Galileo: [1C, 7Q]
+       max_satellites: 10
+   ```
+
+   Pick two signals per constellation that the base receiver sends and the
+   robot's receiver uses. Record the real receiver and check the result:
+
+   ```bash
+   timeout 1800 nc 127.0.0.1 2101 | mowgli-lora-rtcm-record base.mlr
+   python3 -m tools.lora_usb.rf_budget --rtcm-recording base.mlr \
+     --filter-config /etc/mowgli-lora/base.yaml --plan g-sf9-bw812 --telemetry-hz 0.5
+   ```
+4. **The robot's Wi-Fi stays out of the way.** Use 5 GHz, or channel 1 on
+   2.4 GHz, and mount the two antennas as far apart as the robot allows.
+
 ## Optional: the band O lane
 
 The default link uses band P (869.85 MHz, 5 mW e.r.p., no airtime limit). The

@@ -103,7 +103,10 @@ The packet arrives with probability `1 - PER(SINR, SF, CR, length)`. A frame
 is lost if any of its fragments is lost. An epoch is complete when all its
 MSM frames arrive. The robot answers with telemetry in the quiet window after
 the burst, as `host/mowgli_lora/robot_control.py` does (6 ms after the last
-MSM frame if it heard it, otherwise after 120 ms of silence).
+MSM frame if it heard it, otherwise after the profile's quiet time: 120 ms at
+SF5/BW250, longer for slower packets). The tables below were made with 120 ms
+for every option; a re-run of `p-sf8-d0` and `o141-d3-3s` in `wooded_edge`
+changed no coverage or uplink figure.
 
 Two robot layouts exist:
 
